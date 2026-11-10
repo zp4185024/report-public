@@ -41,7 +41,12 @@ param(
     # 按顺序调用既有 scripts/database 初始化脚本（建库、报表配置表、可复用数据资产表）。
     [switch]$RunDatabaseInit,
 
-    # 数据库初始化：SQL Server 地址与端口，默认与 scripts/database 脚本保持一致。
+    # 主库类型：SqlServer 走既有初始化 + T-SQL 结构升级脚本；Oracle/MySql 走统一初始化脚本并跳过 T-SQL 升级
+    # （新库 CodeFirst 已包含全部报表表结构）。
+    [ValidateSet('SqlServer', 'Oracle', 'MySql')]
+    [string]$DbType = 'SqlServer',
+
+    # 数据库初始化：SQL Server/MySQL 地址与端口，默认与 scripts/database 脚本保持一致（MySQL 常规端口 3306）。
     [string]$DbServer = '188.188.2.5',
     [ValidateRange(1, 65535)]
     [int]$DbPort = 1433,
@@ -49,6 +54,15 @@ param(
     # 数据库初始化：目标库名与登录账号，密码只从环境变量 HD_REPORT_CENTER_DB_PASSWORD 读取。
     [string]$DbName = 'hd_report_center',
     [string]$DbUser = 'hdhis',
+
+    # DbType=Oracle 专用：监听主机、端口、服务名、DBA 管理账号与新建 schema 用户；
+    # 管理员密码从环境变量 HD_REPORT_CENTER_ORACLE_ADMIN_PASSWORD 读取，schema 用户密码走 HD_REPORT_CENTER_DB_PASSWORD。
+    [string]$OracleHostName,
+    [ValidateRange(1, 65535)]
+    [int]$OraclePort = 1521,
+    [string]$ServiceName,
+    [string]$OracleAdminUser,
+    [string]$OracleNewUser = 'HD_REPORT_CENTER',
 
     # 数据库初始化完成后顺带执行 JNPF 患者费用明细报表导入预检（Import-JnpfPatientFeeReport.ps1）。
     [switch]$ImportJnpfReport,
@@ -257,8 +271,13 @@ function Test-TargetDatabaseExists {
     }
 }
 
-# 按既有 scripts/database 脚本顺序执行初始化：建库种子 -> 报表配置表 -> 可复用数据资产表 -> 可选 JNPF 报表导入。
+# 按既有 scripts/database 脚本顺序执行初始化：SqlServer 走建库种子 + 结构升级；Oracle/MySql 走统一初始化脚本。
 function Invoke-DatabaseInitialization {
+    # 阶段零：JNPF 报表导入脚本为 SQL Server T-SQL 专用，非 SqlServer 主库提前失败，避免初始化成功后卡在导入步骤。
+    if ($DbType -ne 'SqlServer' -and $ImportJnpfReport) {
+        throw '-ImportJnpfReport 仅支持 -DbType SqlServer；Oracle/MySql 主库请去掉该开关，JNPF 报表迁移请走产品内迁移接口。'
+    }
+
     # 阶段一：校验密码环境变量与数据库脚本文件齐备，任何缺失都在改动数据库前失败。
     $password = $env:HD_REPORT_CENTER_DB_PASSWORD
     if ([string]::IsNullOrWhiteSpace($password)) {
@@ -266,6 +285,55 @@ function Invoke-DatabaseInitialization {
     }
 
     $databaseScriptDir = Join-Path $repoRoot 'scripts\database'
+
+    # Oracle/MySql 分支：统一初始化脚本自带已存在保护与续跑语义；新库 CodeFirst 已含全部表结构，跳过 Apply-*Schema T-SQL 升级。
+    if ($DbType -ne 'SqlServer') {
+        $unifiedScript = Join-Path $databaseScriptDir 'Initialize-ReportCenterDatabase.ps1'
+        if (-not (Test-Path -LiteralPath $unifiedScript -PathType Leaf)) {
+            throw "数据库初始化脚本缺失：$unifiedScript"
+        }
+
+        $initArguments = @(
+            '-DbType', $DbType,
+            '-AppDllPath', (Join-Path $backendPathFull 'Admin.NET.Web.Entry.dll'),
+            '-ResumeEmptyDatabase',
+            '-SkipIfExisting'
+        )
+        if ($DbType -eq 'MySql') {
+            $initArguments += @('-Server', $DbServer, '-Port', $DbPort, '-Database', $DbName, '-User', $DbUser)
+        }
+        else {
+            # Oracle 必填参数提前校验，避免到初始化脚本深处才报错。
+            $requiredOracleParameters = @(
+                @{ Name = 'OracleHostName'; Value = $OracleHostName },
+                @{ Name = 'ServiceName'; Value = $ServiceName },
+                @{ Name = 'OracleAdminUser'; Value = $OracleAdminUser }
+            )
+            foreach ($requiredParameter in $requiredOracleParameters) {
+                if ([string]::IsNullOrWhiteSpace($requiredParameter.Value)) {
+                    throw "DbType=Oracle 时部署脚本必须提供 -$($requiredParameter.Name) 参数。"
+                }
+            }
+
+            $initArguments += @(
+                '-OracleHostName', $OracleHostName,
+                '-OraclePort', $OraclePort,
+                '-ServiceName', $ServiceName,
+                '-AdminUser', $OracleAdminUser,
+                '-NewUser', $OracleNewUser
+            )
+        }
+
+        Write-Host "==> 初始化数据库（$DbType）：统一脚本负责建库/建用户 + 表结构 + 种子" -ForegroundColor Cyan
+        & $unifiedScript @initArguments
+        if ($LASTEXITCODE -ne 0) {
+            throw "Initialize-ReportCenterDatabase.ps1 执行失败，退出码 $LASTEXITCODE。"
+        }
+
+        Write-Host '==> Oracle/MySql 新库 CodeFirst 已包含全部表结构，跳过 Apply-*Schema T-SQL 升级。' -ForegroundColor DarkGray
+        return
+    }
+
     $initializeScript = Join-Path $databaseScriptDir 'Initialize-ReportCenterSqlServer.ps1'
     $applyConfigurationScript = Join-Path $databaseScriptDir 'Apply-ReportConfigurationSchema.ps1'
     $applyAssetScript = Join-Path $databaseScriptDir 'Apply-ReusableDataAssetSchema.ps1'
@@ -472,7 +540,7 @@ function Invoke-DeployReportCenterIis {
             Invoke-DatabaseInitialization
         }
         else {
-            Write-Host "[WhatIf] 将按顺序执行 scripts/database 初始化（目标库 $DbServer,$DbPort/$DbName）" -ForegroundColor Yellow
+            Write-Host "[WhatIf] 将按顺序执行 scripts/database 初始化（DbType=$DbType，目标库 $DbServer,$DbPort/$DbName）" -ForegroundColor Yellow
         }
     }
 

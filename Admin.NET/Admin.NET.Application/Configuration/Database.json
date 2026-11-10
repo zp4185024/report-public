@@ -2,8 +2,17 @@
   "$schema": "https://gitee.com/dotnetchina/Furion/raw/v4/schemas/v4/furion-schema.json",
 
   // 详细数据库配置见SqlSugar官网（第一个为默认库）
-  // hd-report-center 基础库统一使用 SQL Server；正式环境请替换为对应服务器连接串或通过环境变量覆盖
+  // 报表中心主库支持 SqlServer / Oracle / MySql 三种 DbType；切换 DbType 后必须配套修改连接串，其余 DbType 启动时会被拒绝
   // 数据库连接字符串参考地址：https://www.connectionstrings.com/
+  // Oracle 示例（EZConnect 格式，DbType 取值 "Oracle"）：
+  //   "DbType": "Oracle",
+  //   "ConnectionString": "Data Source=主机:1521/服务名;User Id=用户;Password=***;"
+  //   说明：Oracle 主库需要预先创建 schema 用户并授予 CREATE SESSION / CREATE TABLE，
+  //         可用 scripts/database/Initialize-ReportCenterDatabase.ps1 -DbType Oracle 代建，密码建议用环境变量 HD_REPORT_CENTER_DB_PASSWORD 注入
+  // MySQL 示例（DbType 取值 "MySql"）：
+  //   "DbType": "MySql",
+  //   "ConnectionString": "Server=主机;Port=3306;Database=hd_report_center;Uid=用户;Pwd=***;Charset=utf8mb4;SslMode=Preferred;"
+  //   说明：MySQL 建议使用 8.0 及以上版本与 utf8mb4 字符集；实际密码用环境变量 HD_REPORT_CENTER_DB_PASSWORD 覆盖
   "DbConnection": {
     "EnableConsoleSql": false, // 启用控制台打印SQL
     "ConnectionConfigs": [

@@ -32,7 +32,7 @@ public sealed class DbConnectionOptions : IConfigurableOptions<DbConnectionOptio
     public void PostConfigure(DbConnectionOptions options, IConfiguration configuration)
     {
         ApplyReportCenterDatabaseSecret(options);
-        EnsureReportCenterUsesSqlServer(options);
+        EnsureReportCenterUsesSupportedDatabase(options);
         ApplyReportCenterOneTimeInitialization(options);
 
         foreach (var dbConfig in options.ConnectionConfigs)
@@ -42,9 +42,9 @@ public sealed class DbConnectionOptions : IConfigurableOptions<DbConnectionOptio
         }
     }
 
-    /// <summary>校验 DbConnectionOptions 的 Ensure Report Center Uses Sql Server 条件，并返回可供后续流程判断的结果。</summary>
+    /// <summary>校验报表中心主库类型是否在受支持白名单内；白名单外的 DbType 直接拒绝启动，避免错误配置静默连库。</summary>
     /// <param name="options">控制本次处理行为的配置选项。</param>
-    private static void EnsureReportCenterUsesSqlServer(DbConnectionOptions options)
+    private static void EnsureReportCenterUsesSupportedDatabase(DbConnectionOptions options)
     {
         var mainConfig = options.ConnectionConfigs?.FirstOrDefault();
         if (mainConfig == null)
@@ -52,9 +52,12 @@ public sealed class DbConnectionOptions : IConfigurableOptions<DbConnectionOptio
             throw new InvalidOperationException("报表中心未配置主数据库，无法启动。");
         }
 
-        if (mainConfig.DbType != SqlSugar.DbType.SqlServer)
+        // 主库白名单当前只开放 SqlServer、Oracle、MySql 三种；其余类型（含 SQLite）在启动阶段即失败，防止半支持的库类型带病运行。
+        var supportedDatabaseTypes = new[] { SqlSugar.DbType.SqlServer, SqlSugar.DbType.Oracle, SqlSugar.DbType.MySql };
+        if (!supportedDatabaseTypes.Contains(mainConfig.DbType))
         {
-            throw new InvalidOperationException("报表中心运行库必须使用 SQL Server，已禁止使用 SQLite 或其他数据库类型。");
+            throw new InvalidOperationException(
+                $"报表中心运行库当前仅支持 SQL Server、Oracle、MySQL 三种数据库类型，配置的 DbType 为 {mainConfig.DbType}，已拒绝启动。");
         }
     }
 

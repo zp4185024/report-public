@@ -172,7 +172,7 @@ dotnet test .\Admin.NET\HD.ReportCenter.Tests\HD.ReportCenter.Tests.csproj --no-
 
 ### 启动后端
 
-报表中心运行库必须使用 SQL Server。不要把真实密码写入 JSON、命令参数或 Git；通过当前 PowerShell 进程的环境变量提供密码：
+报表中心主库支持 SQL Server、Oracle、MySQL 三种数据库（其余 DbType 启动时会被拒绝），默认配置为 SQL Server。不要把真实密码写入 JSON、命令参数或 Git；通过当前 PowerShell 进程的环境变量提供密码：
 
 ```powershell
 $env:HD_REPORT_CENTER_DB_PASSWORD = '<报表中心数据库密码>'
@@ -269,10 +269,42 @@ pwsh -File .\scripts\database\Apply-ReportConfigurationSchema.ps1
 pwsh -File .\scripts\database\Apply-ReusableDataAssetSchema.ps1
 ```
 
+### 多库部署（SqlServer / Oracle / MySQL）
+
+报表中心主库支持 `DbType = SqlServer | Oracle | MySql` 三种取值（在 `Configuration/Database.json` 中配置，或用环境变量 `HD_REPORT_CENTER_DB_CONNECTION_STRING` 覆盖连接串），其余 DbType 启动时直接拒绝。统一初始化脚本 `scripts/database/Initialize-ReportCenterDatabase.ps1` 负责三种库的建库（Oracle 为建 schema 用户）、CodeFirst 建表和种子初始化：
+
+```powershell
+$env:HD_REPORT_CENTER_DB_PASSWORD = '<报表中心数据库密码>'
+
+# SqlServer（参数默认值与旧脚本一致）
+pwsh -File .\scripts\database\Initialize-ReportCenterDatabase.ps1 -DbType SqlServer
+
+# MySQL（建议 8.0 / utf8mb4；驱动从后端 bin 目录加载，需先 dotnet build）
+pwsh -File .\scripts\database\Initialize-ReportCenterDatabase.ps1 -DbType MySql `
+    -Server 127.0.0.1 -Port 3306 -Database hd_report_center -User root
+
+# Oracle（需要 DBA 管理员账号代建 schema 用户；管理员密码走独立环境变量）
+$env:HD_REPORT_CENTER_ORACLE_ADMIN_PASSWORD = '<Oracle DBA 管理员密码>'
+pwsh -File .\scripts\database\Initialize-ReportCenterDatabase.ps1 -DbType Oracle `
+    -OracleHostName 127.0.0.1 -OraclePort 1521 -ServiceName ORCLPDB1 `
+    -AdminUser system -NewUser HD_REPORT_CENTER -NewUserTablespace USERS
+```
+
+前置条件与说明：
+
+- 首次部署请先执行 `dotnet build .\Admin.NET\Admin.NET.sln -f net8.0 -c Release`（或 `dotnet publish`）：MySQL/Oracle 分支从后端产物目录加载 `MySqlConnector.dll` / `Oracle.ManagedDataAccess.dll`，缺失会直接报错。
+- Oracle 需要 DBA 管理员账号（或由 DBA 预建 schema 用户并授予 `CREATE SESSION`、`CREATE TABLE`、默认表空间配额）；脚本会用管理员账号代建 schema 用户，schema 用户密码取自 `HD_REPORT_CENTER_DB_PASSWORD`。
+- MySQL 建议 8.0 及以上版本、`utf8mb4` 字符集；初始化脚本默认按 `utf8mb4` / `utf8mb4_general_ci` 建库。
+- **Oracle LIKE 搜索大小写敏感**：Oracle 默认标识符与文本比较区分大小写，报表查询里用 `LIKE` 做模糊搜索时不会自动忽略大小写（SqlServer 中文排序规则与 MySQL `*_ci` 排序规则默认不敏感）。如需与另两库行为一致，需在 SQL 里显式使用 `UPPER()/LOWER()` 或配置 `NLS_COMP`/`NLS_SORT` 语义比较，编写数据集 SQL 时请注意该差异。
+- 密码只从环境变量读取（`HD_REPORT_CENTER_DB_PASSWORD`、Oracle 管理员 `HD_REPORT_CENTER_ORACLE_ADMIN_PASSWORD`），任何参数传入明文密码都会被拒绝；日志输出前会自动脱敏。
+- `Apply-*Schema.ps1` 等 T-SQL 结构升级脚本仅适用于 SqlServer 存量库；Oracle/MySql 新库的表结构由 CodeFirst 天然包含，无需翻译补丁脚本。
+- 存量数据迁移（例如从 SqlServer 迁到 Oracle/MySQL）不在初始化脚本范围内，后续可通过产品内数据同步模块按报表数据源逐表搬运。
+- IIS 部署脚本 `scripts/deploy/Deploy-ReportCenterIis.ps1` 已支持 `-DbType`（默认 SqlServer）：Oracle/MySql 时自动改调统一初始化脚本并跳过 T-SQL 结构升级步骤。
+
 ## 当前边界与上线前事项
 
 - 管理后台不属于本项目交付范围；报表接口的访问控制由实际部署网关、宿主系统或调用方按项目要求负责，报表服务本身只保留必要的接口校验。
-- 报表中心主库固定为 SQL Server；Oracle、MySQL、PostgreSQL 是报表查询数据源类型，不是主库替代方案。
+- 报表中心主库支持 SqlServer、Oracle、MySQL 三库切换（白名单校验，其余 DbType 拒绝启动）；PostgreSQL 目前仍是报表查询数据源类型，不是主库选项。三库初始化与已知行为差异见上文“多库部署”章节。
 - SQL 静态校验只允许只读 `SELECT/WITH`，仍必须使用数据库层只读账号和网络隔离。
 - 当前单张报表只支持一个主数据集，暂不支持多主数据集、参数级联选项、配置发布审批和历史版本回滚。
 - 大文件任务当前使用进程内任务存储，生产环境应替换为持久化任务表和独立后台执行器。
