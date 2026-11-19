@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 合理用药一键部署安装器 v1.0.0：与 hd-report-center-setup.csproj 共享同一目录全部 .cs 源码
+       （单源双包），经 HDRC_PRODUCT_HLYY 编译符号切换到合理用药产品档案（ProductProfile.cs）——
+       站点名 hd-rational-drug-api/web、后端 48280、nginx 前端 48290、HLYY_DB_* 环境变量、包根布局；
+       相比报表档案新增三步已验证件：运行配置生成（13 套模板）/空库门禁维护初始化/基础数据导入，
+       与 12 步编排 + install 子命令无人值守。目标 net48（与报表安装器同款，服务器零额外运行时依赖）。
+       语法基线：C# latest 语法级特性可用；禁用 .NET Core 专有 API（ArgumentList/Kill( entireProcessTree)/
+       System.Text.Json/Convert.ToHexString 等，平移件内已按 net48 等价实现）。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>hd-rational-drug-setup</AssemblyName>
+    <RootNamespace>HdReportCenter.Setup</RootNamespace>
+    <AssemblyTitle>合理用药一键部署</AssemblyTitle>
+    <Product>hd-rational-drug</Product>
+    <Version>1.0.0</Version>
+    <!-- 声明管理员执行级别：双击即触发 UAC（IIS 站点/防火墙/机器级环境变量写入都依赖管理员）。 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <!-- 产品档案切换符号：ProductProfile.BuildCurrent 按此选择合理用药档案。 -->
+    <DefineConstants>$(DefineConstants);HDRC_PRODUCT_HLYY</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- DPAPI 密码加密（ProtectedData）所在框架程序集：net48 内置，零 NuGet 依赖。 -->
+    <Reference Include="System.Security" />
+    <!-- 目录清单 JSON 解析（JavaScriptSerializer）与冻结 zip 解包（ZipFile）所在框架程序集。 -->
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+</Project>

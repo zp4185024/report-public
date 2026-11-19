@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 报表中心一键部署安装器 v2.0.11：目标 .NET Framework 4.8，服务器零额外运行时依赖（WinForms 内置于 4.x）；
+       部署编排全部内置 C# 实现，不再调用 PowerShell；v2.0.4 起 IIS 编排全部改用 appcmd.exe（IIS 官方 CLI，
+       装了 IIS 必有，Process + 退出码行为全机器一致），彻底移除 Microsoft.Web.Administration 依赖
+       （7.9 在部分服务器存在无法远程调试的 ConfigurationManager 静态初始化环境性故障）；
+       v2.0.2 新增配置记忆：表单输入持久化到用户目录，密码经 DPAPI 本机加密存储（System.Security 内置引用）；
+       v2.0.5 修复结构脚本 ReusablePreflight 动态 SQL 缺闭合引号导致部署必失败（现场旧模型升级实测暴露），
+       状态栏新增点击复制：失败信息单行展示不全时点击整行即可复制完整文本反馈；
+       v2.0.6 ANCM 预检假警报修复：老检查查 V1 时代的 inetsrv\aspnetcore.dll，现代 Hosting Bundle
+       （8.0.34 本机实测）把 ANCM V2 装到 Program Files\IIS\Asp.Net Core Module\V2\aspnetcorev2.dll，
+       inetsrv 下只有 aspnetca.exe——老检查在任何新装 bundle 的机器上必假报缺失；改为 V2 路径优先、
+       V1 兜底；缺失报错同时带修复指引（运行时在而 ANCM 缺多因 Hosting 先于 IIS 安装，给出包内
+       安装包路径与 /repair 命令），标题版本号带上 build 号便于现场辨认同大版本内的迭代；
+       v2.0.7 两个现场真机实测修复：①nginx -t / reload 失败时把 nginx 两路输出原样落日志并挑
+       [emerg] 等关键行拼进异常消息（此前现场只看到退出码 1 无法定位）；②渲染 conf 落盘改 UTF-8
+       无 BOM——nginx 解析不认 BOM 报 unknown directive "?#"（本机 nginx 1.30.6 全链实测复现，
+       旧实现与 PS5.1 Set-Content 的 BOM 行为"保持一致"实为同步坏行为，PS 链路同修），修复后
+       挂载→启动→探活全链在真 nginx 1.30.6 上通过；
+       v2.0.8 reload 失败报 OpenEvent Access is denied（运行中的 nginx 由非提权会话手工启动，
+       其信号事件禁止高完整性写入，提权部署器发不了跨完整性级 reload 信号，2026-11-16 现场实测）
+       时异常消息带处置指引：taskkill /F /IM nginx.exe 后重跑，部署器以当前会话重启接管；
+       v2.0.9 接管自动化：该形态 reload 失败时经确认回调（部署线程弹主窗体模态框）征得同意后
+       自动 taskkill 结束全部 nginx 并以当前会话重启接管，不再要求现场手工 taskkill 后重跑；
+       v2.0.11 交付验证与日志：①部署后新增交付验证阶段（真实 HTTP 探活：后端 /api/report-center/features、
+       前端首页经 nginx 200、index.html 引用的全部 assets 资源逐一 200，任一失败抛错终止并在日志
+       点名缺失文件——2026-11-16 现场 assets 全 404 白屏事故的直接防线）；②部署日志镜像落盘到包根
+       Bootstrapdeploy-log-*.txt（逐行 flush，关窗不丢）+ 新增"复制日志"按钮；③包完整性检查补
+       "index.html 引用资源齐备"核对（阻断级）；v2.0.10 共享 nginx 保护：现场实锤该 nginx 承载 10 个 server 站点（含正式服务），处置改
+       零中断优先阶梯——①schtasks 以用户非提权令牌重发 reload（同完整性级别可打开信号事件，
+       全站零中断，reload 是否生效以 worker 进程 PID 换代为准）；②降权不可行才弹窗接管（弹窗
+       声明 server 站点数与 1-3 秒中断窗口）；③接管启动异常自动摘除 include 重启恢复原有站点；
+       v2.0.17 数据库配置第三通道：部署步骤 3 把表单 DbType+连接串同步写进包内后端
+       Configuration\Database.json（机器级/应用池级两条环境变量通道同时失效——老 WAS 快照读不到
+       机器级变量、appcmd 拒写池级变量——时，后端按此文件连库兜底；2026-11-17/11-18 现场连续
+       “部署成功但接口无响应”的联合根因，用户拍板配置文件必须随部署一起更新；仅替换 DbType/
+       ConnectionString 两个键的行内值，保留全部注释与编码形态，键行缺失按包损坏抛错）。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>hd-report-center-setup</AssemblyName>
+    <RootNamespace>HdReportCenter.Setup</RootNamespace>
+    <AssemblyTitle>报表中心一键部署</AssemblyTitle>
+    <Product>hd-report-center</Product>
+    <Version>2.0.17</Version>
+    <!-- 声明管理员执行级别：双击即触发 UAC，免去“右键以管理员运行”的操作步骤。 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <!-- 引用 net48 目标包，使未安装 VS targeting pack 的机器也能用 dotnet build 编译。 -->
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- DPAPI 密码加密（ProtectedData）所在框架程序集：net48 内置，零 NuGet 依赖。 -->
+    <Reference Include="System.Security" />
+    <!-- 双档案共享源码（ProductProfile/Hlyy* 类）所需框架程序集：本报表档案不执行这些代码路径，
+         引用仅为编译通过；全部为 GAC 框架件，不产生额外输出文件，报表包产物零变化。 -->
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+</Project>
