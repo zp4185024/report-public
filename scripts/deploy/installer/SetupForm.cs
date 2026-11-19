@@ -34,6 +34,9 @@ namespace HdReportCenter.Setup
 
         /// <summary>基础数据集勾选列表（仅合理用药档案创建与显示；默认全勾选=导入全部数据集）。</summary>
         private CheckedListBox lstCatalogDatasets;
+
+        /// <summary>部署目录输入框（仅合理用药档案创建与显示；留空=与包目录同域包内运行）。</summary>
+        private TextBox txtDeployRoot;
         private TextBox txtBackendPort;
         private TextBox txtNginxPort;
         private TextBox txtServerName;
@@ -170,11 +173,14 @@ namespace HdReportCenter.Setup
                 ? parsedScale
                 : DeviceDpi / 96f;
 
+            // 部署目录输入行（仅合理用药档案）：插在 nginx 分组与选项分组之间；报表中心档案恒为 0。
+            var deployExtra = ProductProfile.Current.HasCatalogImport ? 78 : 0;
+
             // 基础数据集勾选区（仅合理用药档案）：插在选项分组与按钮行之间，下方控件整体下移其高度；
             // 报表中心档案恒为 0，全部布局坐标与档案化之前逐像素一致。
             var catalogExtra = ProductProfile.Current.HasCatalogImport ? 168 : 0;
 
-            Size = SS(940, 998 + catalogExtra);
+            Size = SS(940, 998 + deployExtra + catalogExtra);
 
             // 高倍缩放放大后窗体可能高过屏幕工作区（如 1080p@150%），钳到工作区高度，日志区已锚定四边随之收缩。
             var workArea = Screen.PrimaryScreen.WorkingArea;
@@ -194,22 +200,31 @@ namespace HdReportCenter.Setup
             portGroup.SetBounds(S(12), S(226), S(900), S(88));
             var nginxGroup = BuildNginxGroup();
             nginxGroup.SetBounds(S(12), S(324), S(900), S(106));
+
+            // 部署目录分组（仅合理用药档案存在）：插在 nginx 分组之后，选项分组及以下整体下移 deployExtra。
+            GroupBox deployGroup = null;
+            if (ProductProfile.Current.HasCatalogImport)
+            {
+                deployGroup = BuildDeployGroup();
+                deployGroup.SetBounds(S(12), S(440), S(900), S(68));
+            }
+
             var optionGroup = BuildOptionGroup();
-            optionGroup.SetBounds(S(12), S(440), S(900), S(186));
+            optionGroup.SetBounds(S(12), S(440 + deployExtra), S(900), S(186));
 
             // 基础数据集勾选分组（仅合理用药档案存在）：跟随选项分组之后，高度计入 catalogExtra。
             GroupBox catalogGroup = null;
             if (ProductProfile.Current.HasCatalogImport)
             {
                 catalogGroup = BuildCatalogGroup();
-                catalogGroup.SetBounds(S(12), S(638), S(900), S(156));
+                catalogGroup.SetBounds(S(12), S(638 + deployExtra), S(900), S(156));
             }
 
             btnDeploy = new Button
             {
                 Text = "开始部署",
                 Size = SS(150, 34),
-                Location = SP(12, 638 + catalogExtra),
+                Location = SP(12, 638 + deployExtra + catalogExtra),
                 BackColor = Color.FromArgb(0, 122, 204),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat
@@ -220,7 +235,7 @@ namespace HdReportCenter.Setup
             {
                 Text = "环境检测",
                 Size = SS(100, 34),
-                Location = SP(170, 638 + catalogExtra)
+                Location = SP(170, 638 + deployExtra + catalogExtra)
             };
             btnEnvCheck.Click += OnEnvironmentCheckClick;
 
@@ -230,7 +245,7 @@ namespace HdReportCenter.Setup
             {
                 Text = "复制日志",
                 Size = SS(100, 34),
-                Location = SP(282, 638 + catalogExtra)
+                Location = SP(282, 638 + deployExtra + catalogExtra)
             };
             btnCopyLog.Click += OnCopyLogClick;
 
@@ -240,7 +255,7 @@ namespace HdReportCenter.Setup
             {
                 Text = "部署台账",
                 Size = SS(100, 34),
-                Location = SP(394, 638 + catalogExtra)
+                Location = SP(394, 638 + deployExtra + catalogExtra)
             };
             btnStepJournal.Click += OnStepJournalClick;
 
@@ -250,7 +265,7 @@ namespace HdReportCenter.Setup
             {
                 Text = "选择步骤",
                 Size = SS(100, 34),
-                Location = SP(506, 638 + catalogExtra)
+                Location = SP(506, 638 + deployExtra + catalogExtra)
             };
             btnSelectSteps.Click += OnSelectStepsClick;
 
@@ -260,7 +275,7 @@ namespace HdReportCenter.Setup
             {
                 Text = "日志查看",
                 Size = SS(100, 34),
-                Location = SP(618, 638 + catalogExtra)
+                Location = SP(618, 638 + deployExtra + catalogExtra)
             };
             btnLogCenter.Click += OnLogCenterClick;
 
@@ -271,7 +286,7 @@ namespace HdReportCenter.Setup
             {
                 Text = "填写参数后点击“开始部署”。Windows 版 nginx 的 reload 会影响本机全部 nginx 实例。",
                 AutoSize = true,
-                Location = SP(12, 680 + catalogExtra),
+                Location = SP(12, 680 + deployExtra + catalogExtra),
                 ForeColor = Color.DimGray,
                 Cursor = Cursors.Hand
             };
@@ -288,7 +303,7 @@ namespace HdReportCenter.Setup
                 Font = new Font("Consolas", 9F),
                 BackColor = Color.FromArgb(24, 24, 24),
                 ForeColor = Color.FromArgb(200, 230, 200),
-                Location = SP(12, 705 + catalogExtra),
+                Location = SP(12, 705 + deployExtra + catalogExtra),
                 Size = SS(900, 240),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
             };
@@ -297,6 +312,11 @@ namespace HdReportCenter.Setup
             Controls.Add(databaseGroup);
             Controls.Add(portGroup);
             Controls.Add(nginxGroup);
+            if (deployGroup != null)
+            {
+                Controls.Add(deployGroup);
+            }
+
             Controls.Add(optionGroup);
             if (catalogGroup != null)
             {
@@ -512,6 +532,29 @@ namespace HdReportCenter.Setup
             {
                 chkOpenFirewall, chkPersistPassword, chkSkipDatabaseInit, chkSkipNginx, chkEnableStdoutLog, chkDryRun
             });
+            return group;
+        }
+
+        /// <summary>
+        /// 构建部署目录分组（仅合理用药档案调用）：留空=与包目录同域包内运行；填绝对路径则
+        /// backend/frontend 落位到该目录运行，配置/IIS 站点/nginx root 全部指向部署目录。
+        /// </summary>
+        /// <returns>装配完成的分组控件。</returns>
+        private GroupBox BuildDeployGroup()
+        {
+            var group = new GroupBox { Text = "部署目录（运行目录；留空=与包目录同域）", Size = SS(900, 68) };
+
+            txtDeployRoot = new TextBox { Location = SP(14, 24), Width = S(860) };
+
+            group.Controls.Add(new Label
+            {
+                Text = "填绝对路径（如 D:\\hlyy）：backend/frontend 复制落位到该目录运行，包目录保持交付原态；留空则包内运行。",
+                AutoSize = true,
+                Location = SP(14, 48),
+                ForeColor = Color.DimGray
+            });
+
+            group.Controls.Add(txtDeployRoot);
             return group;
         }
 
@@ -1214,6 +1257,11 @@ namespace HdReportCenter.Setup
                 txtNginxPrefix.Text = snapshot.NginxPrefix;
             }
 
+            if (!string.IsNullOrEmpty(snapshot.DeployRoot) && txtDeployRoot != null)
+            {
+                txtDeployRoot.Text = snapshot.DeployRoot;
+            }
+
             // 阶段二：复选框按存储值回填；密码密文仅在记住勾选时解密，失败提示重输（明文与密文都不落默认框）。
             chkOpenFirewall.Checked = snapshot.OpenFirewallPorts;
             chkPersistPassword.Checked = snapshot.PersistDbEnvironment;
@@ -1252,6 +1300,7 @@ namespace HdReportCenter.Setup
                 NginxListenPort = txtNginxPort.Text,
                 ServerName = txtServerName.Text,
                 NginxPrefix = txtNginxPrefix.Text,
+                DeployRoot = txtDeployRoot == null ? string.Empty : txtDeployRoot.Text,
                 RememberDbPassword = chkRememberPassword.Checked,
                 OpenFirewallPorts = chkOpenFirewall.Checked,
                 PersistDbEnvironment = chkPersistPassword.Checked,
@@ -1443,6 +1492,14 @@ namespace HdReportCenter.Setup
                 return null;
             }
 
+            // 部署目录（仅合理用药档案）：非空必须是绝对路径（v3 同款校验口径）。
+            var deployRoot = txtDeployRoot == null ? string.Empty : txtDeployRoot.Text.Trim().TrimEnd('\\');
+            if (deployRoot.Length > 0 && !Path.IsPathRooted(deployRoot))
+            {
+                MessageBox.Show(this, "部署目录必须是绝对路径（如 D:\\hlyy）。", "参数有误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return null;
+            }
+
             var skipDatabaseInit = chkSkipDatabaseInit.Checked;
             if (!skipDatabaseInit)
             {
@@ -1499,6 +1556,7 @@ namespace HdReportCenter.Setup
                 EnableStdoutLog = chkEnableStdoutLog.Checked,
                 OpenFirewallPorts = chkOpenFirewall.Checked,
                 DryRun = chkDryRun.Checked,
+                DeployRoot = deployRoot,
                 SelectedCatalogDatasets = CollectSelectedCatalogDatasets()
             };
         }

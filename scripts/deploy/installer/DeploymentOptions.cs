@@ -3,6 +3,7 @@
 // </copyright>
 namespace HdReportCenter.Setup
 {
+    using System;
     using System.Collections.Generic;
     using System.IO;
 
@@ -97,6 +98,29 @@ namespace HdReportCenter.Setup
         /// <summary>本次勾选导入的基础数据集名清单（仅合理用药档案使用；null/空清单=跳过目录导入步骤）。</summary>
         public List<string> SelectedCatalogDatasets;
 
+        /// <summary>
+        /// 独立部署目录（仅合理用药档案表单提供；留空=与包目录同域包内运行）。填绝对路径时
+        /// backend/frontend 先整目录落位到该目录（幂等），运行配置/IIS 站点/nginx root 全部指向
+        /// 部署目录，包目录保持交付原态——语义与 v3 旧 Setup 的部署目录一致。
+        /// </summary>
+        public string DeployRoot = string.Empty;
+
+        /// <summary>是否启用独立部署目录：DeployRoot 非空且与包根不同域时为 true（大小写不敏感比对）。</summary>
+        public bool HasSeparateDeployRoot
+        {
+            get
+            {
+                var deployRoot = (DeployRoot ?? string.Empty).Trim();
+                if (deployRoot.Length == 0)
+                {
+                    return false;
+                }
+
+                return !string.Equals(Path.GetFullPath(deployRoot).TrimEnd('\\'),
+                    Path.GetFullPath(PackageRoot).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         /// <summary>后端 IIS 站点/应用池名（取自产品档案）。</summary>
         public string BackendSiteName
         {
@@ -126,16 +150,32 @@ namespace HdReportCenter.Setup
             }
         }
 
-        /// <summary>后端站点物理路径（前端恒由 nginx 托管，本安装器不编排前端 IIS 站点）。</summary>
+        /// <summary>后端站点物理路径：独立部署目录启用时指向部署目录 backend，否则指向包内 backend。</summary>
         public string BackendPhysicalPath
         {
-            get { return Path.Combine(PackageRoot, ProductProfile.Current.BackendRelativePath); }
+            get
+            {
+                if (this.HasSeparateDeployRoot)
+                {
+                    return Path.Combine(Path.GetFullPath((DeployRoot ?? string.Empty).Trim()), "backend");
+                }
+
+                return Path.Combine(PackageRoot, ProductProfile.Current.BackendRelativePath);
+            }
         }
 
-        /// <summary>前端静态根目录：nginx server 块 root 指令的目标目录。</summary>
+        /// <summary>前端静态根目录：nginx server 块 root 指令的目标目录（部署目录启用时指向部署目录 frontend）。</summary>
         public string FrontendPhysicalPath
         {
-            get { return Path.Combine(PackageRoot, ProductProfile.Current.FrontendRelativePath); }
+            get
+            {
+                if (this.HasSeparateDeployRoot)
+                {
+                    return Path.Combine(Path.GetFullPath((DeployRoot ?? string.Empty).Trim()), "frontend");
+                }
+
+                return Path.Combine(PackageRoot, ProductProfile.Current.FrontendRelativePath);
+            }
         }
     }
 }

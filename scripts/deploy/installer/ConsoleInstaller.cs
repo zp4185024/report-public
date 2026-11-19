@@ -28,6 +28,7 @@ namespace HdReportCenter.Setup
             }
 
             var packageRoot = (string)null;
+            var deployRoot = string.Empty;
             var port = ProductProfile.Current.DefaultBackendPort;
             string dbTypeText = null;
             string connectionString = null;
@@ -70,6 +71,9 @@ namespace HdReportCenter.Setup
 
                     case "package-root":
                         packageRoot = value;
+                        break;
+                    case "deploy-root":
+                        deployRoot = (value ?? string.Empty).Trim().TrimEnd('\\');
                         break;
                     case "datasets":
                         datasets = SplitNames(value);
@@ -132,10 +136,12 @@ namespace HdReportCenter.Setup
                     PackageRoot = packageRoot,
                     BackendPort = port,
                     DbType = ReportDatabaseType.SqlServer,
-                    SkipDatabaseInit = skipSchema
+                    SkipDatabaseInit = skipSchema,
+                    DeployRoot = deployRoot
                 };
 
                 // CLI 与 GUI 不同：调用方自备完整连接串（--conn 原文直接使用，不再按表单参数拼装）。
+                HlyyDeployStaging.Materialize(options, log);
                 HlyyConfigGenerator.Generate(options, dbTypeText, connectionString, log);
                 if (!skipSchema)
                 {

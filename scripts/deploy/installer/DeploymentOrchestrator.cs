@@ -39,7 +39,7 @@ namespace HdReportCenter.Setup
         /// <param name="selectedSteps">本次执行的步骤序号集合（1 起）；null 表示全部步骤。</param>
         public void Run(DeploymentOptions options, Action<string> log, Func<string, bool> confirmAction = null, HashSet<int> selectedSteps = null)
         {
-            // 合理用药档案走 12 步独立管线（含配置生成/空库门禁初始化/目录导入）；报表中心档案保持
+            // 合理用药档案走 13 步独立管线（含前后端落位/配置生成/空库门禁初始化/目录导入）；报表中心档案保持
             // 档案化之前的 10 步流程逐字节不变。
             if (ProductProfile.Current.IsHlyy)
             {
@@ -127,7 +127,7 @@ namespace HdReportCenter.Setup
         }
 
         /// <summary>
-        /// 合理用药 12 步管线：预检 → 包完整性与基础数据自检 → 生成运行配置 → 连接配置持久化 →
+        /// 合理用药 13 步管线：预检 → 包完整性与基础数据自检 → 前后端落位 → 生成运行配置 → 连接配置持久化 →
         /// 空库门禁+维护初始化+Production探活 → 基础数据导入 → 运行时/ANCM 预检 → IIS 编排 →
         /// nginx 挂载 → 防火墙 → 交付验证（后端/前端）；干跑模式只跑只读两步并打印计划。
         /// 全部已验证件取自 HD.RationalDrug.Setup 的 EnsureConfigs/RunSchemaInit/ImportCatalog 平移版。
@@ -160,14 +160,14 @@ namespace HdReportCenter.Setup
                 var dbTypeText = options.DbType.ToString();
                 var connectionString = DatabaseBootstrapper.BuildRuntimeConnectionString(options, password);
 
-                // 步骤 1/12：只读预检——管理员令牌与数据库凭据（仅需要初始化时强制）。
+                // 步骤 1/13：只读预检——管理员令牌与数据库凭据（仅需要初始化时强制）。
                 this.RunStep(journal, selectedSteps, 1, () =>
                 {
                     IisDeployer.AssertAdministrator(log);
                     AssertDatabaseCredentialReady(options);
                 });
 
-                // 步骤 2/12：包完整性与基础数据自检——必需文件 + manifest 逐文件摘要 + 目录冻结包核对。
+                // 步骤 2/13：包完整性与基础数据自检——必需文件 + manifest 逐文件摘要 + 目录冻结包核对。
                 this.RunStep(journal, selectedSteps, 2, () =>
                 {
                     List<string> datasetNames;
@@ -186,15 +186,22 @@ namespace HdReportCenter.Setup
                     log(CheckSymbols.Pass + " 包完整性与基础数据自检通过：" + datasetNames.Count + "个数据集" + batchNote + "。");
                 });
 
-                // 步骤 3/12：生成运行配置——appsettings + Configuration 全套模板渲染（JWT 密钥按次生成），
-                // Database.json 落维护窗口态（建库/建表/种子开启）；任何目标已存在即失败，不覆盖现有配置。
+                // 步骤 3/13：前后端落位——独立部署目录启用时把 backend/frontend 复制到部署目录（幂等）；
+                // 同域运行零动作。真正的残留防护由下一步配置层"已存在不覆盖"承担（v3 实锤口径）。
                 this.RunStep(journal, selectedSteps, 3, () =>
+                {
+                    HlyyDeployStaging.Materialize(options, log);
+                }, options.DryRun, "干跑预览：将把 backend/frontend 落位到部署目录（同域则无动作）");
+
+                // 步骤 4/13：生成运行配置——appsettings + Configuration 全套模板渲染（JWT 密钥按次生成），
+                // Database.json 落维护窗口态（建库/建表/种子开启）；任何目标已存在即失败，不覆盖现有配置。
+                this.RunStep(journal, selectedSteps, 4, () =>
                 {
                     HlyyConfigGenerator.Generate(options, dbTypeText, connectionString, log);
                 }, options.DryRun, "干跑预览：将渲染 appsettings 与 Configuration 全套配置（目标已存在不覆盖）");
 
-                // 步骤 4/12：连接串环境变量持久化（进程级 + 机器级；Database.json 已在步骤 3 写入同值兜底）。
-                this.RunStep(journal, selectedSteps, 4, () =>
+                // 步骤 5/13：连接串环境变量持久化（进程级 + 机器级；Database.json 已在步骤 4 写入同值兜底）。
+                this.RunStep(journal, selectedSteps, 5, () =>
                 {
                     MachineEnvironment.PersistRuntimeConnectionString(options, log);
                     if (options.PersistDbEnvironmentToMachine)
@@ -203,18 +210,18 @@ namespace HdReportCenter.Setup
                     }
                 }, options.DryRun, "干跑预览：将按表单参数持久化连接串环境变量（值含密码不回显）");
 
-                // 步骤 5/12：空库门禁 + 维护模式初始化 + Production 探活——目标必须为空库，
+                // 步骤 6/13：空库门禁 + 维护模式初始化 + Production 探活——目标必须为空库，
                 // 维护后端建满基线表后停止，切生产态再以真实 Production 配置试启动验证安全门禁。
-                this.RunStep(journal, selectedSteps, 5, () =>
+                this.RunStep(journal, selectedSteps, 6, () =>
                 {
                     HlyySchemaBootstrap.Run(options, dbTypeText, connectionString, options.BackendPort, log);
                 }, options.SkipDatabaseInit || options.DryRun,
                     options.SkipDatabaseInit ? "-SkipDatabaseInit：跳过数据库初始化" : "干跑预览：将按空库门禁执行维护初始化并做 Production 探活");
 
-                // 步骤 6/12：基础数据导入——解包冻结目录逐数据集导入目录准备区并做行数/摘要核对；
+                // 步骤 7/13：基础数据导入——解包冻结目录逐数据集导入目录准备区并做行数/摘要核对；
                 // 未勾选任何数据集时跳过（后续可在系统内补导）。
                 var datasets = options.SelectedCatalogDatasets;
-                this.RunStep(journal, selectedSteps, 6, () =>
+                this.RunStep(journal, selectedSteps, 7, () =>
                 {
                     HlyyCatalogImporter.Import(options, dbTypeText, connectionString, datasets, log);
                 }, options.DryRun || datasets == null || datasets.Count == 0,
@@ -222,15 +229,15 @@ namespace HdReportCenter.Setup
                         ? "干跑预览：将解包目录数据并导入勾选的基础数据集"
                         : "未勾选任何数据集：基础数据导入跳过（可稍后在系统内补导）");
 
-                // 步骤 7/12：运行时与 ANCM 预检（IIS 缺件时让文件改动白做之前先拦下）。
-                this.RunStep(journal, selectedSteps, 7, () =>
+                // 步骤 8/13：运行时与 ANCM 预检（IIS 缺件时让文件改动白做之前先拦下）。
+                this.RunStep(journal, selectedSteps, 8, () =>
                 {
                     IisDeployer.CheckAspNetCoreRuntimeAvailable(options.DryRun, log);
                     IisDeployer.CheckAspNetCoreModuleInstalled(options.DryRun, log);
                 }, options.SkipRuntimeChecks, "-SkipRuntimeChecks");
 
-                // 步骤 8/12：IIS 变更编排（appcmd 幂等：应用池 + 站点 + 环境变量 + 启停硬校验）。
-                this.RunStep(journal, selectedSteps, 8, () =>
+                // 步骤 9/13：IIS 变更编排（appcmd 幂等：应用池 + 站点 + 环境变量 + 启停硬校验）。
+                this.RunStep(journal, selectedSteps, 9, () =>
                 {
                     new IisDeployer().DeployBackendSites(options, log);
                 }, options.DryRun, "干跑预览：将创建/更新应用池与站点（见上方计划）");
@@ -239,9 +246,9 @@ namespace HdReportCenter.Setup
                     IisDeployer.PreviewSitePlan(options, log);
                 }
 
-                // 步骤 9/12：挂载前端到机器现有 nginx（备份原配置，失败自动回滚）。
+                // 步骤 10/13：挂载前端到机器现有 nginx（备份原配置，失败自动回滚）。
                 var nginxPrefix = "（未启用或干跑预览）";
-                this.RunStep(journal, selectedSteps, 9, () =>
+                this.RunStep(journal, selectedSteps, 10, () =>
                 {
                     var nginxInstall = new NginxMounter { ConfirmAction = confirmAction }.MountFrontend(options, log);
                     if (nginxInstall == null)
@@ -252,8 +259,8 @@ namespace HdReportCenter.Setup
                     nginxPrefix = nginxInstall.Prefix;
                 }, options.SkipNginx, "-SkipNginx：前端挂载跳过");
 
-                // 步骤 10/12：可选防火墙放行。
-                this.RunStep(journal, selectedSteps, 10, () =>
+                // 步骤 11/13：可选防火墙放行。
+                this.RunStep(journal, selectedSteps, 11, () =>
                 {
                     if (options.DryRun)
                     {
@@ -264,13 +271,13 @@ namespace HdReportCenter.Setup
                     FirewallOpener.OpenPorts(options.NginxListenPort, options.BackendPort, log);
                 }, !options.OpenFirewallPorts, "未勾选防火墙放行");
 
-                // 步骤 11~12/12：交付验证——后端接口 + 前端页面与静态资源全 200。
-                this.RunStep(journal, selectedSteps, 11, () =>
+                // 步骤 12~13/13：交付验证——后端接口 + 前端页面与静态资源全 200。
+                this.RunStep(journal, selectedSteps, 12, () =>
                 {
                     DeploymentVerifier.VerifyBackend(options.BackendPort, options.BackendPhysicalPath, log);
                 }, options.DryRun, "干跑预览不执行交付验证");
 
-                this.RunStep(journal, selectedSteps, 12, () =>
+                this.RunStep(journal, selectedSteps, 13, () =>
                 {
                     DeploymentVerifier.VerifyFrontendDelivery(options.NginxListenPort, log);
                 }, options.DryRun || options.SkipNginx, options.DryRun ? "干跑预览不执行交付验证" : "已跳过 nginx，前端恒由 nginx 托管仅验后端");

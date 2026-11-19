@@ -49,6 +49,9 @@ namespace HdReportCenter.Setup
         /// <summary>nginx 安装根目录原文。</summary>
         public string NginxPrefix;
 
+        /// <summary>部署目录原文（仅合理用药档案使用；空=与包目录同域包内运行）。</summary>
+        public string DeployRoot;
+
         /// <summary>放行防火墙端口。</summary>
         public bool OpenFirewallPorts;
 
@@ -123,6 +126,7 @@ namespace HdReportCenter.Setup
                 AddSettingLine(lines, "NginxListenPort", snapshot.NginxListenPort);
                 AddSettingLine(lines, "ServerName", snapshot.ServerName);
                 AddSettingLine(lines, "NginxPrefix", snapshot.NginxPrefix);
+                AddSettingLine(lines, "DeployRoot", snapshot.DeployRoot);
                 AddSettingLine(lines, "OpenFirewallPorts", snapshot.OpenFirewallPorts ? "true" : "false");
                 AddSettingLine(lines, "PersistDbEnvironment", snapshot.PersistDbEnvironment ? "true" : "false");
                 AddSettingLine(lines, "SkipDatabaseInit", snapshot.SkipDatabaseInit ? "true" : "false");
@@ -296,6 +300,9 @@ namespace HdReportCenter.Setup
                     break;
                 case "NginxPrefix":
                     snapshot.NginxPrefix = value;
+                    break;
+                case "DeployRoot":
+                    snapshot.DeployRoot = value;
                     break;
 
                 // 阶段二：勾选状态与密码密文（密码明文不落盘，仅密文键允许写入）。
