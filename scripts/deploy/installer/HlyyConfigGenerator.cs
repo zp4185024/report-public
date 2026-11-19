@@ -29,8 +29,11 @@ namespace HdReportCenter.Setup
         /// <param name="options">部署参数（包根与后端物理路径取产品档案布局）。</param>
         /// <param name="dbTypeText">数据库方言文本（SqlServer/MySql/Oracle，写入 Database.json DbType）。</param>
         /// <param name="connectionString">完整连接串（含密码，绝不回显）。</param>
+        /// <param name="maintenanceState">true=落维护窗口态（即将执行初始化）；false=直接落生产态
+        /// （勾选"跳过数据库初始化"=用户声明库已就绪，2026-11-19 目标机实机教训：跳过初始化而留维护态，
+        /// Production 门禁拒启后端，登录配置接口 502）。</param>
         /// <param name="log">部署日志回调。</param>
-        public static void Generate(DeploymentOptions options, string dbTypeText, string connectionString, Action<string> log)
+        public static void Generate(DeploymentOptions options, string dbTypeText, string connectionString, bool maintenanceState, Action<string> log)
         {
             var deployment = Path.Combine(options.PackageRoot, "deployment");
             var backendRoot = options.BackendPhysicalPath;
@@ -65,7 +68,11 @@ namespace HdReportCenter.Setup
                 BackupExistingFile(Path.Combine(configRoot, "Database.json"), log);
             }
 
-            WriteDatabaseJson(backendRoot, dbTypeText, connectionString, true, log);
+            WriteDatabaseJson(backendRoot, dbTypeText, connectionString, maintenanceState, log);
+            if (!maintenanceState)
+            {
+                log("勾选了跳过数据库初始化：Database.json 直接落生产态（三开关关闭），Production 门禁可正常放行。");
+            }
         }
 
         /// <summary>写出Database.json（维护/生产两态）。目标已存在时由调用方先备份后覆写；

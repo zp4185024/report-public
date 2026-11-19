@@ -142,7 +142,7 @@ namespace HdReportCenter.Setup
 
                 // CLI 与 GUI 不同：调用方自备完整连接串（--conn 原文直接使用，不再按表单参数拼装）。
                 HlyyDeployStaging.Materialize(options, log);
-                HlyyConfigGenerator.Generate(options, dbTypeText, connectionString, log);
+                HlyyConfigGenerator.Generate(options, dbTypeText, connectionString, !skipSchema, log);
                 if (!skipSchema)
                 {
                     HlyySchemaBootstrap.Run(options, dbTypeText, connectionString, port, log);

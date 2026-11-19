@@ -193,12 +193,13 @@ namespace HdReportCenter.Setup
                     HlyyDeployStaging.Materialize(options, log);
                 }, options.DryRun, "干跑预览：将把 backend/frontend 落位到部署目录（同域则无动作）");
 
-                // 步骤 4/13：生成运行配置——appsettings + Configuration 全套模板渲染（JWT 密钥按次生成），
-                // Database.json 落维护窗口态（建库/建表/种子开启）；任何目标已存在即失败，不覆盖现有配置。
+                // 步骤 4/13：生成运行配置——appsettings + Configuration 全套模板渲染（JWT 密钥按次生成）；
+                // Database.json 态随"跳过数据库初始化"走：勾选=直接生产态（用户声明库已就绪），
+                // 未勾选=维护窗口态（随后续初始化步骤建满基线后由引导器切生产态）。
                 this.RunStep(journal, selectedSteps, 4, () =>
                 {
-                    HlyyConfigGenerator.Generate(options, dbTypeText, connectionString, log);
-                }, options.DryRun, "干跑预览：将渲染 appsettings 与 Configuration 全套配置（目标已存在不覆盖）");
+                    HlyyConfigGenerator.Generate(options, dbTypeText, connectionString, !options.SkipDatabaseInit, log);
+                }, options.DryRun, "干跑预览：将渲染 appsettings 与 Configuration 全套配置（目标已存在自动备份后覆盖）");
 
                 // 步骤 5/13：连接串环境变量持久化（进程级 + 机器级；Database.json 已在步骤 4 写入同值兜底）。
                 this.RunStep(journal, selectedSteps, 5, () =>
