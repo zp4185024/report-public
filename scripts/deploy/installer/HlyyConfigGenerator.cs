@@ -1,8 +1,9 @@
 // <copyright file="HlyyConfigGenerator.cs" company="hd-report-center">
 // 合理用药运行配置生成器：平移自 HD.RationalDrug.Setup 的 EnsureConfigs/WriteRendered/BuildDatabaseTemplate/
 // WriteDatabaseJson——appsettings + Configuration 全套模板渲染（JWT 密钥按次随机生成），Database.json 落
-// 维护窗口态，初始化成功后切生产态；任何目标已存在即失败，不覆盖现有配置。net48 化：Database.json 用
-// 固定模板串生成（结构与 B 侧序列化产物语义一致），JWT 随机数与十六进制编码改用框架 API。
+// 维护窗口态，初始化成功后切生产态。2026-11-19 用户拍板改为覆盖式：目标已存在不再拒绝，先自动备份原文件
+// （*.bak-时间戳）再写新值——消灭"重跑/拷包残留必失败"的摩擦，备份保留人工回退通道。net48 化：Database.json
+// 用固定模板串生成（结构与 B 侧序列化产物语义一致），JWT 随机数与十六进制编码改用框架 API。
 // </copyright>
 namespace HdReportCenter.Setup
 {
@@ -61,13 +62,13 @@ namespace HdReportCenter.Setup
 
             if (File.Exists(Path.Combine(configRoot, "Database.json")))
             {
-                throw new IOException("backend/Configuration/Database.json已存在，不覆盖。若为上次失败安装的残留，请删除部署目录下backend/appsettings.json与backend/Configuration后重试；若为有效配置请人工核对。");
+                BackupExistingFile(Path.Combine(configRoot, "Database.json"), log);
             }
 
             WriteDatabaseJson(backendRoot, dbTypeText, connectionString, true, log);
         }
 
-        /// <summary>写出Database.json（维护/生产两态）。首建由 Generate 的已存在检查保证不覆盖用户配置；
+        /// <summary>写出Database.json（维护/生产两态）。目标已存在时由调用方先备份后覆写；
         /// 初始化后的生产态切换是对安装器自产文件的覆写，属同一安装事务的合法推进。</summary>
         /// <param name="backendRoot">后端产物根目录。</param>
         /// <param name="dbTypeText">数据库方言文本。</param>
@@ -79,6 +80,24 @@ namespace HdReportCenter.Setup
             var target = Path.Combine(backendRoot, "Configuration", "Database.json");
             File.WriteAllText(target, BuildDatabaseJsonText(dbTypeText, connectionString, maintenance), new UTF8Encoding(false));
             log(maintenance ? "已写backend/Configuration/Database.json（维护窗口：建库/建表/种子开启）。" : "已切backend/Configuration/Database.json为生产态（全部初始化开关关闭）。");
+        }
+
+        /// <summary>覆盖前备份已存在的目标配置：原名 + .bak-yyyyMMddHHmmss 后缀副本，保留人工回退通道；
+        /// 备份失败（占用/权限）不阻断部署主流程，仅落日志提示。连接串含密码的文件备份件同样不回显内容。</summary>
+        /// <param name="targetPath">将被覆盖的目标文件完整路径。</param>
+        /// <param name="log">部署日志回调。</param>
+        private static void BackupExistingFile(string targetPath, Action<string> log)
+        {
+            try
+            {
+                var backupPath = targetPath + ".bak-" + DateTime.Now.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                File.Copy(targetPath, backupPath, true);
+                log("目标配置已存在，将覆盖：已备份原文件为 " + Path.GetFileName(backupPath) + "。");
+            }
+            catch (Exception ex)
+            {
+                log("[提示] 目标配置已存在，覆盖前备份失败（" + ex.GetType().Name + "），继续直接覆盖。");
+            }
         }
 
         /// <summary>构建 Database.json 全文：结构与 HD.RationalDrug.Setup.BuildDatabaseTemplate 的序列化产物
@@ -124,7 +143,8 @@ namespace HdReportCenter.Setup
             return string.Join(Environment.NewLine, lines);
         }
 
-        /// <summary>模板渲染写出；占位符残留或目标已存在即失败（含上次失败安装残留时的处置指引）。</summary>
+        /// <summary>模板渲染写出（覆盖式）：目标已存在时先备份原文件再写新值（2026-11-19 用户拍板，
+        /// 消灭重跑/拷包残留必失败的摩擦）；占位符残留即失败。UTF-8 无 BOM 落盘。</summary>
         /// <param name="templatePath">随包模板完整路径。</param>
         /// <param name="targetPath">目标配置完整路径。</param>
         /// <param name="replacements">占位符替换清单；null 表示无替换。</param>
@@ -138,7 +158,7 @@ namespace HdReportCenter.Setup
 
             if (File.Exists(targetPath))
             {
-                throw new IOException("目标配置已存在，不覆盖：" + Path.GetFileName(targetPath) + "。若为上次失败安装的残留，请删除backend/appsettings.json与backend/Configuration后重试；若为有效配置请人工核对。");
+                BackupExistingFile(targetPath, log);
             }
 
             var text = File.ReadAllText(templatePath, Encoding.UTF8);
