@@ -189,7 +189,9 @@ namespace HdReportCenter.Setup
 
         /// <summary>
         /// 幂等创建或校正应用池：appcmd 全量清单判存在性，缺失才 add；随后恒定 set managedRuntimeVersion:""
-        /// 校正为 No Managed Code（ASP.NET Core 由 ANCM 托管），重复执行幂等，不重建池以免打断共用站点。
+        /// 校正为 No Managed Code（ASP.NET Core 由 ANCM 托管），并恒定校正常驻设置（StartMode=AlwaysRunning、
+        /// 空闲超时=0、定期回收间隔清零+仅固定 04:30 回收）——产品调度器是进程内库（Furion Schedule），
+        /// 池按默认空闲 20 分钟回收会连坐夜间任务全停（康宁 2026-11-24 实证）。重复执行幂等，不重建池。
         /// </summary>
         /// <param name="name">应用池名。</param>
         /// <param name="log">部署日志回调。</param>
@@ -213,6 +215,23 @@ namespace HdReportCenter.Setup
             EnsureAppCmdSucceeded(
                 RunAppCmd("set apppool " + QuoteArg(name) + " /managedRuntimeVersion:\"\"", log),
                 "set apppool " + name);
+
+            // 阶段四：恒定校正常驻——调度器在进程里，进程必须 24 小时活；固定回收 04:30 避开 02:00-03:00 同步窗口。
+            log("==> 校正应用池 " + name + " 常驻：AlwaysRunning / 空闲超时 0 / 仅 04:30 定时回收。");
+            EnsureAppCmdSucceeded(
+                RunAppCmd("set apppool " + QuoteArg(name) + " /startMode:AlwaysRunning", log),
+                "set apppool startMode " + name);
+            EnsureAppCmdSucceeded(
+                RunAppCmd("set apppool " + QuoteArg(name) + " /processModel.idleTimeout:00:00:00", log),
+                "set apppool idleTimeout " + name);
+            EnsureAppCmdSucceeded(
+                RunAppCmd("set apppool " + QuoteArg(name) + " /recycling.periodicRestart.time:00:00:00", log),
+                "set apppool periodicRestart.time " + name);
+            // 固定回收时间：先删后加保证重复执行幂等唯一；删除在条目不存在时报错属预期，不按失败拦截。
+            RunAppCmd("set apppool " + QuoteArg(name) + " /-recycling.periodicRestart.schedule.[04:30:00]", log);
+            EnsureAppCmdSucceeded(
+                RunAppCmd("set apppool " + QuoteArg(name) + " /+recycling.periodicRestart.schedule.[04:30:00]", log),
+                "set apppool periodicRestart.schedule " + name);
         }
 
         /// <summary>
@@ -254,6 +273,7 @@ namespace HdReportCenter.Setup
                 EnsureAppCmdSucceeded(
                     RunAppCmd("set app " + QuoteArg(name + "/") + " /applicationPool:" + QuoteArg(appPoolName), log),
                     "set app " + name + "/");
+                EnsureSitePreloadEnabled(name, log);
                 return;
             }
 
@@ -276,6 +296,20 @@ namespace HdReportCenter.Setup
             EnsureAppCmdSucceeded(
                 RunAppCmd("set app " + QuoteArg(name + "/") + " /applicationPool:" + QuoteArg(appPoolName), log),
                 "set app " + name + "/");
+            EnsureSitePreloadEnabled(name, log);
+        }
+
+        /// <summary>
+        /// 恒定校正站点预加载已启用：配合应用池 AlwaysRunning，机器重启/池回收后无需等首个请求即拉起工作进程，
+        /// 进程内调度器（数据同步任务、目录自动重匹配）不因无人访问而缺席。重复执行幂等。
+        /// </summary>
+        /// <param name="name">站点名。</param>
+        /// <param name="log">部署日志回调。</param>
+        private static void EnsureSitePreloadEnabled(string name, Action<string> log)
+        {
+            EnsureAppCmdSucceeded(
+                RunAppCmd("set site " + QuoteArg(name) + " /applicationDefaults.preloadEnabled:True", log),
+                "set site preloadEnabled " + name);
         }
 
         /// <summary>
