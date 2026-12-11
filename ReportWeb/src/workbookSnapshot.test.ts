@@ -155,14 +155,104 @@ describe('normalizeWorkbookSnapshot', () => {
     const normalized = normalizeWorkbookSnapshot(snapshot) as unknown as typeof runtimeSnapshot;
 
     expect(normalized.styles).toEqual({
-      missing: { fs: '12', tb: 1 },
+      missing: { fs: 12, tb: 1 },
       unspecified: { tb: 1 },
       nullValue: { tb: 1 },
       clip: { tb: 2 },
-      wrap: { tb: '3' },
+      wrap: { tb: 3 },
     });
     expect(runtimeSnapshot.styles.missing).toEqual({ fs: '12' });
     expect(runtimeSnapshot.styles.unspecified).toEqual({ tb: '0' });
+  });
+
+  it('converts legacy string style numbers so zero text rotation is not rendered as rotated text', () => {
+    const snapshot = workbookWithRuntimeLayoutNumbers();
+    const runtimeSnapshot = snapshot as unknown as {
+      styles: Record<string, Record<string, unknown>>;
+    };
+    // JNPF 迁移快照沿用 Univer 0.8 的写法：枚举和数值全是数字字符串，且把“未旋转”也写进 tr。
+    runtimeSnapshot.styles = {
+      header: {
+        ff: 'Arial',
+        fs: '12',
+        it: '0',
+        bl: '1',
+        ul: { s: '0', cl: { rgb: 'rgb(50,54,57)' } },
+        tr: { a: '0', v: '0' },
+        td: '0',
+        ht: '2',
+        vt: '2',
+        tb: '3',
+        pd: { t: '0', b: '2', l: '2', r: '2' },
+        bd: { t: { s: '1', cl: { rgb: '#000000' } } },
+        bg: { rgb: 'rgb(255,255,255)' },
+        n: { pattern: '#,##0.00' },
+      },
+      rotated: { tr: { a: '90', v: '1' } },
+      verticalOnly: { tr: { a: '0' } },
+    };
+
+    const normalized = normalizeWorkbookSnapshot(snapshot) as unknown as typeof runtimeSnapshot;
+
+    expect(normalized.styles).toEqual({
+      header: {
+        ff: 'Arial',
+        fs: 12,
+        it: 0,
+        bl: 1,
+        ul: { s: 0, cl: { rgb: 'rgb(50,54,57)' } },
+        tr: { a: 0, v: 0 },
+        td: 0,
+        ht: 2,
+        vt: 2,
+        tb: 3,
+        pd: { t: 0, b: 2, l: 2, r: 2 },
+        bd: { t: { s: 1, cl: { rgb: '#000000' } } },
+        bg: { rgb: 'rgb(255,255,255)' },
+        n: { pattern: '#,##0.00' },
+      },
+      rotated: { tr: { a: 90, v: 1 }, tb: 1 },
+      verticalOnly: { tr: { a: 0 }, tb: 1 },
+    });
+    expect(runtimeSnapshot.styles.header).toMatchObject({ fs: '12', tr: { a: '0', v: '0' } });
+    expect(runtimeSnapshot.styles.rotated).toEqual({ tr: { a: '90', v: '1' } });
+  });
+
+  it('leaves non-numeric style values and unknown fields untouched', () => {
+    const snapshot = workbookWithRuntimeLayoutNumbers();
+    const runtimeSnapshot = snapshot as unknown as {
+      styles: Record<string, Record<string, unknown>>;
+    };
+    runtimeSnapshot.styles = {
+      odd: {
+        ff: 'Arial',
+        fs: '',
+        ht: '  ',
+        vt: 'middle',
+        va: null,
+        tr: { a: 'x', v: true },
+        pd: { l: null, r: '2' },
+        bd: { t: null, l: { s: 'thin' } },
+        unknown: 'keep',
+      },
+    };
+
+    const normalized = normalizeWorkbookSnapshot(snapshot) as unknown as typeof runtimeSnapshot;
+
+    expect(normalized.styles).toEqual({
+      odd: {
+        ff: 'Arial',
+        fs: '',
+        ht: '  ',
+        vt: 'middle',
+        va: null,
+        tr: { a: 'x', v: true },
+        pd: { l: null, r: 2 },
+        bd: { t: null, l: { s: 'thin' } },
+        unknown: 'keep',
+        tb: 1,
+      },
+    });
   });
 
   it('preserves Univer no-freeze sentinel values after cancelling frozen panes', () => {

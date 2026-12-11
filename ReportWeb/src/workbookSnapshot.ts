@@ -2,8 +2,8 @@ import type { IWorkbookData } from '@univerjs/presets';
 import { MAX_TEMPLATE_COORDINATE } from './templateBinding';
 
 /**
- * Univer 0.25.1 的部分 facade 方法在运行时会返回数字字符串，和 TypeScript 声明不一致。
- * 所有快照进入或离开 Univer 边界时都在这里归一化，避免布局损坏或后端拒绝本应合法的模板。
+ * 后端接口以 JObject 承载快照，经 HTTP 返回后 JSON 数字统一变成数字字符串，而 Univer 的声明类型是 number。
+ * 所有快照进入或离开 Univer 边界时都在这里归一化，避免布局损坏、样式失效或后端拒绝本应合法的模板。
  */
 const mergeCoordinateFields = [
   'startRow',
@@ -75,6 +75,15 @@ const columnHeaderNumberRules = {
   hidden: 'booleanNumber',
 } as const;
 
+// Univer 渲染层按严格相等读取样式里的枚举和数值，而模板接口返回的快照里这些值是数字字符串：
+// "tr": {"a":"0"} 会被判定成旋转文字（"0" !== 0），单元格只剩首字，对齐和换行策略同样不生效。
+const styleNumberFields = ['fs', 'it', 'bl', 'va', 'td', 'ht', 'vt', 'tb'] as const;
+const styleDecorationFields = ['ul', 'bbl', 'st', 'ol'] as const;
+const styleDecorationNumberFields = ['s', 'c', 't'] as const;
+const styleTextRotationNumberFields = ['a', 'v'] as const;
+const stylePaddingNumberFields = ['t', 'r', 'b', 'l'] as const;
+const styleBorderLineFields = ['s'] as const;
+
 type MergeCoordinateField = typeof mergeCoordinateFields[number];
 type JsonObject = Record<string, unknown>;
 type NumberRule =
@@ -99,7 +108,7 @@ export function normalizeWorkbookSnapshot(snapshot: IWorkbookData): IWorkbookDat
     : normalizeNumber(source.rev, '工作簿修订号 rev', 'nonNegativeInteger');
   const styles = source.styles === undefined
     ? undefined
-    : normalizeTextOverflowStyles(source.styles);
+    : normalizeStyleNumbers(normalizeTextOverflowStyles(source.styles));
 
   // 仅复制包含布局数值的对象；cellData 等业务数据保持原引用，宿主随后 structuredClone 时再完整隔离。
   const sheets = Object.fromEntries(
@@ -154,6 +163,87 @@ function normalizeTextOverflowStyles(value: unknown): unknown {
         : [styleId, style];
     }),
   );
+}
+
+/**
+ * 把工作簿样式表里的数字字符串统一为 number，让 Univer 按数值语义比较对齐、换行和文字旋转。
+ * @param value - 工作簿全局样式表，样式值可能来自 JNPF 迁移、XLSX 导入、报表包生成器或 Univer 运行时快照。
+ * @returns 返回复制后的样式表；非数字内容、空值和未知字段原样保留。
+ */
+function normalizeStyleNumbers(value: unknown): unknown {
+  if (!isJsonObject(value)) {
+    return value;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).map(([styleId, style]) => [
+      styleId,
+      isJsonObject(style) ? normalizeStyle(style) : style,
+    ]),
+  );
+}
+
+/**
+ * 归一化单个样式的数值字段：顶层字号与枚举、文字装饰、文字旋转、内边距和边框线型。
+ * @param style - 单个工作簿样式对象。
+ * @returns 返回复制后的样式；嵌套对象仅在自身是对象时参与归一化。
+ */
+function normalizeStyle(style: JsonObject): JsonObject {
+  const normalized = mapStyleNumbers(style, styleNumberFields);
+  for (const field of styleDecorationFields) {
+    if (isJsonObject(style[field])) {
+      normalized[field] = mapStyleNumbers(style[field], styleDecorationNumberFields);
+    }
+  }
+  if (isJsonObject(style.tr)) {
+    normalized.tr = mapStyleNumbers(style.tr, styleTextRotationNumberFields);
+  }
+  if (isJsonObject(style.pd)) {
+    normalized.pd = mapStyleNumbers(style.pd, stylePaddingNumberFields);
+  }
+  if (isJsonObject(style.bd)) {
+    normalized.bd = Object.fromEntries(
+      Object.entries(style.bd).map(([side, border]) => [
+        side,
+        isJsonObject(border) ? mapStyleNumbers(border, styleBorderLineFields) : border,
+      ]),
+    );
+  }
+  return normalized;
+}
+
+/**
+ * 复制对象并把指定字段中的数字字符串改写为 number。
+ * @param source - 待复制的样式、文字装饰、旋转或边框对象。
+ * @param fields - 按数值语义参与比较的字段名。
+ * @returns 返回复制后的对象；非数字字符串、空值和其余字段保持原值。
+ */
+function mapStyleNumbers(source: JsonObject, fields: readonly string[]): JsonObject {
+  const normalized = { ...source };
+  for (const field of fields) {
+    const value = source[field];
+    if (typeof value === 'string') {
+      const number = toStyleNumber(value);
+      if (number !== null) {
+        normalized[field] = number;
+      }
+    }
+  }
+  return normalized;
+}
+
+/**
+ * 把样式字段的数字字符串转成有限数值；空白和非数字内容返回 null，便于调用方保留原值而不中断模板加载。
+ * @param value - 样式字段的原始字符串。
+ * @returns 可解析时返回对应数值，否则返回 null。
+ */
+function toStyleNumber(value: string): number | null {
+  const text = value.trim();
+  if (text === '') {
+    return null;
+  }
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
 }
 
 /**
