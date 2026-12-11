@@ -157,7 +157,25 @@ function Invoke-FrontendBuild {
         throw "未在前端 dist 中找到 index.html：$viteDist"
     }
 
+    # 目标目录必须在拷贝前真实存在：目标不存在时，Copy-Item 通配路径 + -Recurse 会把子目录
+    # 内容整体压平到目标根、assets 子目录直接消失（2026-11-17 活体复现实锤，11-12 与 11-17
+    # 两批部署包的前端都被此压平，现场白屏/被安装器自检拦截后才暴露）。上面清空目标后目录
+    # 已不存在，故拷贝前必须先重建目标目录——这是压平 bug 的根因修复，与下方清单校验双保险。
+    New-Item -ItemType Directory -Path $TargetDirectory -Force | Out-Null
     Copy-Item -Path (Join-Path $viteDist '*') -Destination $TargetDirectory -Recurse -Force
+
+    # 拷贝结果不变量校验：逐一比对源与目标的相对文件清单，清单不一致（典型为目录被压平、
+    # assets 子目录丢失）当场抛错。2026-11-12 与 2026-11-17 两次打包产物都被压平成根目录散件，
+    # 前者现场白屏、后者被安装器包完整性检查拦下才暴露；该拷贝命令两种 PowerShell 沙箱复现均正常，
+    # 成因未定——故在拷贝边界落清单比对这条硬闸门，压平一旦复发就地炸而不是静默进包。
+    $sourceRelativeFiles = @(Get-ChildItem -LiteralPath $viteDist -Recurse -File |
+        ForEach-Object { $_.FullName.Substring($viteDist.Length + 1) } | Sort-Object)
+    $targetRelativeFiles = @(Get-ChildItem -LiteralPath $TargetDirectory -Recurse -File |
+        ForEach-Object { $_.FullName.Substring($TargetDirectory.Length + 1) } | Sort-Object)
+    if ((Compare-Object -ReferenceObject $sourceRelativeFiles -DifferenceObject $targetRelativeFiles | Measure-Object).Count -gt 0) {
+        throw ('前端产物拷贝后文件清单与源不一致（疑似目录结构被压平）：源 {0} 个、目标 {1} 个。请排查磁盘/杀软干扰后重跑发布。' -f
+            $sourceRelativeFiles.Count, $targetRelativeFiles.Count)
+    }
 }
 
 # 统计目录文件数与体积，供发布完成后输出摘要，便于运维核对产物规模。

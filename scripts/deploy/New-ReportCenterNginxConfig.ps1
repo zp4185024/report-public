@@ -102,7 +102,10 @@ function Invoke-NewNginxConfig {
         New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
     }
 
-    Set-Content -LiteralPath $outputPathFull -Value $content -Encoding UTF8
+    # 落盘必须 UTF-8 无 BOM：nginx 配置解析不认 BOM，会把 BOM+首字符当成指令名报
+    # unknown directive "?#"（2026-11-16 本机 nginx 1.30.6 实测复现）；PS5.1 的
+    # Set-Content -Encoding UTF8 会写 BOM，故改用 WriteAllText 显式无 BOM 编码。
+    [System.IO.File]::WriteAllText($outputPathFull, $content + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 
     # 阶段三：输出验证指引，帮助运维把 conf 挂进 http{} 上下文并完成 nginx 侧检查。
     Write-Host "==> nginx 配置已生成：$outputPathFull" -ForegroundColor Green
