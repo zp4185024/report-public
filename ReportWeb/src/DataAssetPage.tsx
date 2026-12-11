@@ -741,7 +741,7 @@ export default function DataAssetPage({ initialKind }: DataAssetPageProps) {
                   : variable.defaultValue !== null && variable.defaultValue !== undefined ? 'fixed' : 'none';
                 const defaultPreviewValue = expressionText
                   ? (getDefaultExpressionError(variable.defaultExpression ?? null)
-                    ?? evaluateDefaultExpression(variable.defaultExpression, variable.dataType, new Date())
+                    ?? evaluateDefaultExpression(variable.defaultExpression ?? null, variable.dataType, new Date())
                     ?? '—')
                   : '—';
                 return <tr key={variable.code}><td><input disabled value={`@${variable.code}`} /></td><td><input value={variable.displayName} onChange={(event) => updateVariable(variable.code, { displayName: event.target.value })} /></td><td><select disabled={variable.sourceType === 'External'} value={variable.dataType} onChange={(event) => updateVariable(variable.code, { dataType: event.target.value })}><option value="string">文本</option><option value="int">整数</option><option value="long">长整数</option><option value="decimal">小数</option><option value="date">日期</option><option value="datetime">日期时间</option><option value="bool">布尔值</option></select></td><td><select value={variable.sourceType === 'External' ? variable.sourceCode ?? '' : 'Form'} onChange={(event) => {

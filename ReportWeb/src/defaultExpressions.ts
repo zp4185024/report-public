@@ -461,7 +461,8 @@ function createParser(text: string, now: Date): {
         break;
       }
       default:
-        fail(`不支持的函数 '${name}'。`);
+        // fail 内部虽然必抛异常，但 TS 定赋值分析不据此收窄，显式 throw 保证 default 分支可终结。
+        throw fail(`不支持的函数 '${name}'。`);
     }
     // 阶段二：闭合右括号；参数多余/缺失在此处统一暴露为文法错误。
     expect(')');
