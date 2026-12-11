@@ -6,6 +6,9 @@ param(
     # 前端 IIS 站点名，默认 hd-report-center-web；与后端站点互相独立。
     [string]$FrontendSiteName = 'hd-report-center-web',
 
+    # 前端由 nginx 托管时跳过前端 IIS 站点/应用池编排，只部署后端；与 -FrontendPort 互斥生效（后者被忽略）。
+    [switch]$SkipFrontendSite,
+
     # 后端 HTTP 端口，与本地开发 5006 保持一致，便于排障时对照日志。
     [ValidateRange(1, 65535)]
     [int]$BackendPort = 5006,
@@ -116,27 +119,53 @@ function Import-IisManagementModule {
 function Test-AspNetCoreRuntimeAvailable {
     $runtimes = & dotnet --list-runtimes 2>$null
     if ($LASTEXITCODE -ne 0) {
+        # WhatIf 干跑只提示不中断：预检失败仅预告实跑会失败，不挡住计划输出。
+        if (-not $applyChanges) {
+            Write-Host '[WhatIf] 无法执行 dotnet --list-runtimes；实跑将在此失败，请先安装 .NET 8 ASP.NET Core Hosting Bundle。' -ForegroundColor Yellow
+            return
+        }
+
         throw '无法执行 dotnet --list-runtimes，请先安装 .NET 8 ASP.NET Core Hosting Bundle。'
     }
 
     $matched = @($runtimes | Where-Object { $_ -match 'Microsoft\.AspNetCore\.App\s+8\.' })
     if ($matched.Count -eq 0) {
+        if (-not $applyChanges) {
+            Write-Host '[WhatIf] 未检测到 Microsoft.AspNetCore.App 8.x 运行时；实跑将在此失败，请先安装 .NET 8 ASP.NET Core Hosting Bundle。' -ForegroundColor Yellow
+            return
+        }
+
         throw '未检测到 Microsoft.AspNetCore.App 8.x 运行时，请安装 .NET 8 ASP.NET Core Hosting Bundle 后重试。'
     }
 }
 
-# 校验 IIS 的 ASP.NET Core Module V2 已注册，覆盖 Hosting Bundle 与独立 ANCM 两种安装形态。
+# 校验 IIS 的 ASP.NET Core Module V2 已注册，覆盖 Hosting Bundle 与独立 ANCM 两种安装形态；WhatIf 干跑降级为提示。
+# ANCM V2 本体的现代落位是 Program Files\IIS\Asp.Net Core Module\V2\aspnetcorev2.dll；
+# V1 时代的 inetsrv\aspnetcore.dll 新版 bundle 不再写入，仅作旧式安装兜底（2026-11-16 实测：
+# 8.0.34 bundle 装完 ANCM V2 后 inetsrv 下只有 aspnetca.exe，老检查在新机器上必假报缺失）。
 function Test-AspNetCoreModuleInstalled {
-    # 形态一：系统 inetsrv 目录存在 ANCM 本体，这是 Hosting Bundle 落地的主要标志。
-    $ancmDll = Join-Path $env:windir 'System32\inetsrv\aspnetcore.dll'
-    if (-not (Test-Path -LiteralPath $ancmDll -PathType Leaf)) {
-        throw "未找到 ASP.NET Core Module（$ancmDll），请安装 .NET 8 ASP.NET Core Hosting Bundle。"
+    # 形态一：ANCM V2 本体存在性（现代路径优先，V1 遗留路径兜底）。
+    $ancmV2Dll = Join-Path ${env:ProgramFiles} 'IIS\Asp.Net Core Module\V2\aspnetcorev2.dll'
+    $ancmLegacyDll = Join-Path $env:windir 'System32\inetsrv\aspnetcore.dll'
+    if (-not (Test-Path -LiteralPath $ancmV2Dll -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $ancmLegacyDll -PathType Leaf)) {
+        if (-not $applyChanges) {
+            Write-Host "[WhatIf] 未找到 ASP.NET Core Module V2（$ancmV2Dll）；实跑将在此失败，请先安装 .NET 8 ASP.NET Core Hosting Bundle。" -ForegroundColor Yellow
+            return
+        }
+
+        throw "未找到 ASP.NET Core Module V2（$ancmV2Dll），请安装 .NET 8 ASP.NET Core Hosting Bundle。"
     }
 
     # 形态二：applicationHost.config 必须注册 AspNetCoreModuleV2 处理程序映射，缺了会导致 500.19。
     $hostConfig = Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'
     if ((Test-Path -LiteralPath $hostConfig -PathType Leaf) -and
         -not (Select-String -LiteralPath $hostConfig -Pattern 'AspNetCoreModuleV2' -Quiet)) {
+        if (-not $applyChanges) {
+            Write-Host '[WhatIf] applicationHost.config 未注册 AspNetCoreModuleV2；实跑将在此失败，请重装 .NET 8 ASP.NET Core Hosting Bundle。' -ForegroundColor Yellow
+            return
+        }
+
         throw 'applicationHost.config 未注册 AspNetCoreModuleV2，请重装 .NET 8 ASP.NET Core Hosting Bundle。'
     }
 }
@@ -148,8 +177,9 @@ function Assert-PublishedArtifacts {
         throw "后端发布产物缺失（Admin.NET.Web.Entry.dll），请先执行 Publish-ReportCenter.ps1：$backendPathFull"
     }
 
-    # 前端产物：index.html 是静态站点与 history 路由回退的入口文件。
-    if (-not (Test-Path -LiteralPath (Join-Path $frontendPathFull 'index.html') -PathType Leaf)) {
+    # 前端产物：index.html 是静态站点与 history 路由回退的入口文件；nginx 托管前端时由启动脚本自行校验，此处跳过。
+    if (-not $SkipFrontendSite -and
+        -not (Test-Path -LiteralPath (Join-Path $frontendPathFull 'index.html') -PathType Leaf)) {
         throw "前端发布产物缺失（index.html），请先执行 Publish-ReportCenter.ps1：$frontendPathFull"
     }
 }
@@ -326,8 +356,9 @@ function Invoke-DatabaseInitialization {
 
         Write-Host "==> 初始化数据库（$DbType）：统一脚本负责建库/建用户 + 表结构 + 种子" -ForegroundColor Cyan
         & $unifiedScript @initArguments
-        if ($LASTEXITCODE -ne 0) {
-            throw "Initialize-ReportCenterDatabase.ps1 执行失败，退出码 $LASTEXITCODE。"
+        # .ps1 调用不设置 $LASTEXITCODE（只有原生 exe 会设置），StrictMode 下引用未定义变量会抛错；用 $? 判定成败。
+        if (-not $?) {
+            throw "Initialize-ReportCenterDatabase.ps1 执行失败。"
         }
 
         Write-Host '==> Oracle/MySql 新库 CodeFirst 已包含全部表结构，跳过 Apply-*Schema T-SQL 升级。' -ForegroundColor DarkGray
@@ -353,21 +384,21 @@ function Invoke-DatabaseInitialization {
         Write-Host "==> 初始化数据库 $DbName（建库 + 表结构 + 种子）" -ForegroundColor Cyan
         & $initializeScript -Server $DbServer -Port $DbPort -Database $DbName -User $DbUser `
             -AppDllPath (Join-Path $backendPathFull 'Admin.NET.Web.Entry.dll')
-        if ($LASTEXITCODE -ne 0) {
-            throw "Initialize-ReportCenterSqlServer.ps1 执行失败，退出码 $LASTEXITCODE。"
+        if (-not $?) {
+            throw "Initialize-ReportCenterSqlServer.ps1 执行失败。"
         }
     }
 
     # 阶段三：结构升级脚本自身幂等（全量存在即跳过），可以每次部署重复执行。
     Write-Host '==> 应用报表配置表结构（Apply-ReportConfigurationSchema）' -ForegroundColor Cyan
     & $applyConfigurationScript -Server $DbServer -Port $DbPort -Database $DbName -User $DbUser
-    if ($LASTEXITCODE -ne 0) {
+    if (-not $?) {
         throw 'Apply-ReportConfigurationSchema.ps1 执行失败。'
     }
 
     Write-Host '==> 应用可复用数据资产表结构（Apply-ReusableDataAssetSchema）' -ForegroundColor Cyan
     & $applyAssetScript -Server $DbServer -Port $DbPort -Database $DbName -User $DbUser
-    if ($LASTEXITCODE -ne 0) {
+    if (-not $?) {
         throw 'Apply-ReusableDataAssetSchema.ps1 执行失败。'
     }
 
@@ -381,7 +412,7 @@ function Invoke-DatabaseInitialization {
         Write-Host '==> 执行 JNPF 患者费用明细报表导入预检（Import-JnpfPatientFeeReport）' -ForegroundColor Cyan
         & $importScript -TargetServer $DbServer -TargetPort $DbPort -TargetDatabase $DbName -TargetUser $DbUser `
             -TargetDataSourceCode $JnpfTargetDataSourceCode
-        if ($LASTEXITCODE -ne 0) {
+        if (-not $?) {
             throw 'Import-JnpfPatientFeeReport.ps1 执行失败。'
         }
     }
@@ -456,17 +487,21 @@ function Ensure-ReportSite {
     New-Website -Name $Name -PhysicalPath $SitePhysicalPath -Port $SitePort -ApplicationPool $AppPoolName -Force | Out-Null
 }
 
-# 启动应用池与站点并回收后端池，让新的 web.config 与环境变量立即生效。
+# 启动应用池与站点并回收后端池，让新的 web.config 与环境变量立即生效；前端站点按开关参与。
 function Start-DeployedSites {
     param(
         [Parameter(Mandatory)][string]$BackendPool,
         [Parameter(Mandatory)][string]$BackendSite,
-        [Parameter(Mandatory)][string]$FrontendPool,
-        [Parameter(Mandatory)][string]$FrontendSite
+        [AllowEmptyString()][string]$FrontendPool,
+        [AllowEmptyString()][string]$FrontendSite
     )
 
-    # 阶段一：确保两个应用池处于启动状态。
-    foreach ($pool in @($BackendPool, $FrontendPool)) {
+    # 阶段一：确保参与编排的应用池处于启动状态；跳过前端站点时只处理后端池。
+    $pools = @($BackendPool)
+    if (-not $SkipFrontendSite) {
+        $pools += $FrontendPool
+    }
+    foreach ($pool in $pools) {
         $state = (Get-WebAppPoolState -Name $pool).Value
         if ($state -ne 'Started') {
             Start-WebAppPool -Name $pool
@@ -482,8 +517,8 @@ function Start-DeployedSites {
         }
     }
 
-    # 阶段三：前端纯静态，只需保证站点启动。
-    if (Test-Path -LiteralPath "IIS:\Sites\$FrontendSite") {
+    # 阶段三：前端纯静态，只需保证站点启动；nginx 托管前端时本段不执行。
+    if (-not $SkipFrontendSite -and (Test-Path -LiteralPath "IIS:\Sites\$FrontendSite")) {
         $siteState = (Get-WebsiteState -Name $FrontendSite).Value
         if ($siteState -ne 'Started') {
             Start-Website -Name $FrontendSite
@@ -491,12 +526,17 @@ function Start-DeployedSites {
     }
 }
 
-# 输出部署结果摘要，包括站点地址、物理路径与后续手工核对项。
+# 输出部署结果摘要，包括站点地址、物理路径与后续手工核对项；nginx 托管前端时只列后端。
 function Write-DeploySummary {
     Write-Host ''
     Write-Host '================ IIS 部署摘要 ================' -ForegroundColor Green
     Write-Host ("后端站点 {0}  http://*:{1}  ->  {2}" -f $BackendSiteName, $BackendPort, $backendPathFull)
-    Write-Host ("前端站点 {0}  http://*:{1}  ->  {2}" -f $FrontendSiteName, $FrontendPort, $frontendPathFull)
+    if ($SkipFrontendSite) {
+        Write-Host '前端由 nginx 托管（-SkipFrontendSite），本次未编排前端 IIS 站点。'
+    }
+    else {
+        Write-Host ("前端站点 {0}  http://*:{1}  ->  {2}" -f $FrontendSiteName, $FrontendPort, $frontendPathFull)
+    }
     Write-Host '后续核对：浏览器访问前端首页；调用 /api/report-center/features 验证后端连通；检查 HD_REPORT_CENTER_DB_* 环境变量已对应用池生效。'
 }
 
@@ -553,7 +593,14 @@ function Invoke-DeployReportCenterIis {
     # 阶段五：IIS 变更需要管理员与 WebAdministration 模块；干跑模式跳过模块加载也能给出完整计划。
     if (-not $applyChanges) {
         Write-Host '[WhatIf] 将创建/更新应用池与站点：' -ForegroundColor Yellow
-        Write-Host "[WhatIf]   AppPool $BackendSiteName + Site $BackendSiteName($BackendPort) + AppPool $FrontendSiteName + Site $FrontendSiteName($FrontendPort)" -ForegroundColor Yellow
+        $sitePlan = "AppPool $BackendSiteName + Site $BackendSiteName($BackendPort)"
+        if (-not $SkipFrontendSite) {
+            $sitePlan += " + AppPool $FrontendSiteName + Site $FrontendSiteName($FrontendPort)"
+        }
+        else {
+            $sitePlan += '（前端站点跳过：-SkipFrontendSite）'
+        }
+        Write-Host "[WhatIf]   $sitePlan" -ForegroundColor Yellow
         Write-DeploySummary
         return
     }
@@ -561,11 +608,13 @@ function Invoke-DeployReportCenterIis {
     Assert-Administrator
     Import-IisManagementModule
 
-    # 阶段六：幂等编排应用池与站点，最后统一启动并回收后端池。
+    # 阶段六：幂等编排应用池与站点，最后统一启动并回收后端池；nginx 托管前端时跳过前端编排。
     Ensure-ReportAppPool -Name $BackendSiteName
-    Ensure-ReportAppPool -Name $FrontendSiteName
     Ensure-ReportSite -Name $BackendSiteName -SitePhysicalPath $backendPathFull -SitePort $BackendPort -AppPoolName $BackendSiteName
-    Ensure-ReportSite -Name $FrontendSiteName -SitePhysicalPath $frontendPathFull -SitePort $FrontendPort -AppPoolName $FrontendSiteName
+    if (-not $SkipFrontendSite) {
+        Ensure-ReportAppPool -Name $FrontendSiteName
+        Ensure-ReportSite -Name $FrontendSiteName -SitePhysicalPath $frontendPathFull -SitePort $FrontendPort -AppPoolName $FrontendSiteName
+    }
     Start-DeployedSites -BackendPool $BackendSiteName -BackendSite $BackendSiteName -FrontendPool $FrontendSiteName -FrontendSite $FrontendSiteName
     Write-DeploySummary
 }
