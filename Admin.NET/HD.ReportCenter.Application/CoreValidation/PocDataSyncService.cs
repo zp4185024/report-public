@@ -1025,7 +1025,10 @@ public sealed class PocDataSyncService : ITransient
 
     /// <summary>
     /// 判定任务在给定时点是否到期：Manual 永不自动执行；Daily 在当日已过 HH:mm 且今天尚未跑过时到期；
-    /// Interval 在距上次运行（或从未运行）超过间隔分钟数时到期。
+    /// Interval 在距上次运行超过间隔分钟数时到期。运行过的任务只看 LastRunAt，服务停机错过当天
+    /// 调度点后仍会在恢复时补跑。从未运行的任务以最近一次保存时间为基线，从保存后的第一个调度点
+    /// 起才生效（Daily 等到保存之后的下一个 HH:mm，Interval 等保存满一个间隔）：新建或批量导入的
+    /// 任务不会在下一分钟被扫描整批真实执行，需要立即同步时由人工「立即执行」触发。
     /// </summary>
     /// <param name="task">待判定任务。</param>
     /// <param name="at">判定时点。</param>
@@ -1039,6 +1042,7 @@ public sealed class PocDataSyncService : ITransient
         switch ((task.ScheduleType ?? string.Empty).Trim())
         {
             case "Daily":
+                // 第一阶段：解析调度时间并做当日过点判断，时间未到或配置损坏的任务不进入自动执行。
                 var local = at.LocalDateTime;
                 if (!TimeSpan.TryParseExact(
                         task.ScheduleTime,
@@ -1046,18 +1050,36 @@ public sealed class PocDataSyncService : ITransient
                         CultureInfo.InvariantCulture,
                         out var scheduled))
                 {
-                    // 时间配置损坏的任务不进入自动执行，避免调度器反复撞上无效定义。
                     return false;
                 }
                 if (local.TimeOfDay < scheduled)
                 {
                     return false;
                 }
-                return task.LastRunAt is null || task.LastRunAt.Value.LocalDateTime.Date < local.Date;
+
+                // 第二阶段：运行过的任务只看今天是否跑过，保留停机错过调度点后的当日补跑。
+                if (task.LastRunAt is { } lastDailyRun)
+                {
+                    return lastDailyRun.LocalDateTime.Date < local.Date;
+                }
+
+                // 第三阶段：从未运行的任务以最近一次保存时间为基线，保存后的第一个调度点之前不触发；
+                // 保存时当天调度点已过，则首个调度点顺延到次日。
+                var saved = task.UpdateTime ?? task.CreateTime;
+                var firstPoint = saved.Date + scheduled;
+                if (saved.TimeOfDay >= scheduled)
+                {
+                    firstPoint = firstPoint.AddDays(1);
+                }
+                return local >= firstPoint;
             case "Interval":
                 var interval = Math.Max(task.IntervalMinutes, 1);
-                return task.LastRunAt is null ||
-                    at - task.LastRunAt.Value >= TimeSpan.FromMinutes(interval);
+
+                // 运行过的任务按距上次运行的间隔判定；从未运行的任务从最近一次保存时间起算满一个间隔才首跑。
+                var elapsed = task.LastRunAt is { } lastIntervalRun
+                    ? at - lastIntervalRun
+                    : at.LocalDateTime - (task.UpdateTime ?? task.CreateTime);
+                return elapsed >= TimeSpan.FromMinutes(interval);
             case "Cron":
                 // Cron 类型由 Furion 动态触发器直接驱动，扫描作业永不触发它，避免与触发器双重执行。
                 return false;

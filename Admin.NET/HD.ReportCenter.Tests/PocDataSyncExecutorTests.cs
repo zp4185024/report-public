@@ -584,6 +584,86 @@ public sealed class PocDataSyncExecutorTests : IDisposable
         };
         Assert.False(PocDataSyncService.IsTaskDue(disabledDaily, baseTime));
     }
+
+    /// <summary>
+    /// 验证从未运行任务的生效规则：以最近一次保存时间为基线，Daily 等到保存之后的下一个调度点、
+    /// Interval 等保存满一个间隔才首跑，新建或批量导入的任务不会在下一分钟被扫描整批执行；
+    /// 保存时间早于当天调度点（等同停机错过）时照常到期，运行过的任务仍只按 LastRunAt 判定。
+    /// </summary>
+    [Fact]
+    public void Task_never_run_waits_for_first_schedule_point_after_save()
+    {
+        var plusEight = TimeSpan.FromHours(8);
+        // 判定时点固定为 2026-03-10 15:00（+08:00），当天 02:30 的调度点已过。
+        var at = new DateTimeOffset(2026, 3, 10, 15, 0, 0, plusEight);
+
+        // 第一阶段：Daily——当天 10:00 保存（晚于调度点），首个调度点顺延到次日，今天剩余时间都不触发。
+        var savedAfterPointToday = new PocSyncTask
+        {
+            Code = "daily_saved_after_point",
+            ScheduleType = "Daily",
+            ScheduleTime = "02:30",
+            IsEnabled = true,
+            CreateTime = new DateTime(2026, 3, 1, 9, 0, 0),
+            UpdateTime = new DateTime(2026, 3, 10, 10, 0, 0)
+        };
+        Assert.False(PocDataSyncService.IsTaskDue(savedAfterPointToday, at));
+        Assert.False(PocDataSyncService.IsTaskDue(savedAfterPointToday, at.AddHours(8)));
+        // 次日 02:29 仍不到点，02:30 起到期。
+        Assert.False(PocDataSyncService.IsTaskDue(savedAfterPointToday, new DateTimeOffset(2026, 3, 11, 2, 29, 0, plusEight)));
+        Assert.True(PocDataSyncService.IsTaskDue(savedAfterPointToday, new DateTimeOffset(2026, 3, 11, 2, 30, 0, plusEight)));
+
+        // 第二阶段：Daily——昨天保存，等同今天的调度点被错过，当天过点后照常补跑。
+        var savedYesterday = new PocSyncTask
+        {
+            Code = "daily_saved_yesterday",
+            ScheduleType = "Daily",
+            ScheduleTime = "02:30",
+            IsEnabled = true,
+            CreateTime = new DateTime(2026, 3, 1, 9, 0, 0),
+            UpdateTime = new DateTime(2026, 3, 9, 10, 0, 0)
+        };
+        Assert.True(PocDataSyncService.IsTaskDue(savedYesterday, at));
+
+        // 第三阶段：Daily——当天 01:00 保存（早于调度点），首个调度点就是今天 02:30，过点即到期。
+        var savedBeforePointToday = new PocSyncTask
+        {
+            Code = "daily_saved_before_point",
+            ScheduleType = "Daily",
+            ScheduleTime = "02:30",
+            IsEnabled = true,
+            CreateTime = new DateTime(2026, 3, 10, 1, 0, 0)
+        };
+        Assert.False(PocDataSyncService.IsTaskDue(savedBeforePointToday, new DateTimeOffset(2026, 3, 10, 2, 29, 0, plusEight)));
+        Assert.True(PocDataSyncService.IsTaskDue(savedBeforePointToday, new DateTimeOffset(2026, 3, 10, 2, 30, 0, plusEight)));
+
+        // 第四阶段：Interval——10 分钟前保存且从未运行，未满间隔不触发，保存满 30 分钟后到期；
+        // UpdateTime 缺省的历史数据回退到创建时间。
+        var intervalJustSaved = new PocSyncTask
+        {
+            Code = "interval_just_saved",
+            ScheduleType = "Interval",
+            IntervalMinutes = 30,
+            IsEnabled = true,
+            CreateTime = new DateTime(2026, 3, 10, 14, 50, 0)
+        };
+        Assert.False(PocDataSyncService.IsTaskDue(intervalJustSaved, at));
+        Assert.False(PocDataSyncService.IsTaskDue(intervalJustSaved, at.AddMinutes(19)));
+        Assert.True(PocDataSyncService.IsTaskDue(intervalJustSaved, at.AddMinutes(20)));
+
+        // 第五阶段：运行过的任务不受保存时间影响，仍只看 LastRunAt——今天刚改过配置但今天已跑过，不重跑。
+        var ranTodayJustEdited = new PocSyncTask
+        {
+            Code = "daily_ran_today_edited",
+            ScheduleType = "Daily",
+            ScheduleTime = "02:30",
+            IsEnabled = true,
+            LastRunAt = new DateTimeOffset(2026, 3, 10, 3, 0, 0, plusEight),
+            CreateTime = new DateTime(2026, 3, 1, 9, 0, 0),
+            UpdateTime = new DateTime(2026, 3, 10, 14, 0, 0)
+        };
+        Assert.False(PocDataSyncService.IsTaskDue(ranTodayJustEdited, at));
+    }
 }
 
 /// <summary>

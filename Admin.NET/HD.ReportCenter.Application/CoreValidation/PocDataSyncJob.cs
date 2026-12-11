@@ -9,6 +9,8 @@ namespace HD.ReportCenter.Application.CoreValidation;
 /// 任务逐个同步执行。作业本身不解释调度语义（判定收敛在 PocDataSyncService.IsTaskDue，
 /// Cron 类型由 Furion 动态触发器直接驱动，不进入本扫描），执行复用
 /// PocDataSyncService.ExecuteTaskNowAsync（先置 Running 再执行，天然防重入）。
+/// 从未运行的任务从保存后的第一个调度点起才参与到期判定：新建或批量导入的任务不会在
+/// 下一分钟被本作业整批真实执行，需要立即同步时由人工在任务页触发。
 /// </summary>
 [JobDetail("job_rcDataSync", Description = "扫描并执行到期的数据同步任务", GroupName = "default", Concurrent = false)]
 [PeriodMinutes(1, TriggerId = "trigger_rcDataSync", Description = "每分钟扫描到期同步任务", RunOnStart = false)]
