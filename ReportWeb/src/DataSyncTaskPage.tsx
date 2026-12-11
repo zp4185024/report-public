@@ -803,7 +803,7 @@ function SyncMappingTable({
                         onChange={(event) => changeExistingTarget(column, event.target.value)}
                       >
                         <option value={SKIP_TARGET_OPTION}>(不同步)</option>
-                        {targetOptions.length === 0 && <option value="" disabled>（请先在第 3 步选择目标表）</option>}
+                        {targetOptions.length === 0 && <option value="" disabled>（请先在第 2 步选择目标表）</option>}
                         {targetOptions.map((option) => (
                           <option
                             key={option.name}
@@ -1014,15 +1014,15 @@ function SourcePreviewPanel({ preview }: { preview: DatasetPreviewResult }) {
   );
 }
 
-/** 设计器分步视图的步骤号：1 源取数、2 字段映射、3 目标设置与调度、4 试跑与完成。 */
+/** 设计器分步视图的步骤号：1 源取数、2 目标设置、3 字段映射、4 调度与试跑。映射依赖的目标列清单在第 2 步就绪，AI 智能匹配无需回跳。 */
 type DesignerStep = 1 | 2 | 3 | 4;
 
 /** 设计器步骤条元数据：步骤号与展示标签，与四个分步区块一一对应。 */
 const designerSteps: { step: DesignerStep; label: string }[] = [
   { step: 1, label: '源取数' },
-  { step: 2, label: '字段映射' },
-  { step: 3, label: '目标设置与调度' },
-  { step: 4, label: '试跑与完成' },
+  { step: 2, label: '目标设置' },
+  { step: 3, label: '字段映射' },
+  { step: 4, label: '调度与试跑' },
 ];
 
 /**
@@ -1059,8 +1059,8 @@ function SyncDesignerStepBar({
 }
 
 /**
- * 数据同步设计器视图：顶部步骤条分四步组织——源取数 → 字段映射 → 目标设置与调度 →
- * 试跑与完成，一次只渲染当前步骤，保存任务与导出同步包在顶栏常驻随时可用。
+ * 数据同步设计器视图：顶部步骤条分四步组织——源取数 → 目标设置 → 字段映射 →
+ * 调度与试跑，一次只渲染当前步骤，保存任务与导出同步包在顶栏常驻随时可用。
  * 源取数支持“选表（按方言生成 SELECT）”与“写 SQL”两种模式，预览源列走独立端点，
  * 任务保存时由服务端自动把源落成 `sync_src_<code>` 数据集。未落库的新任务禁用
  * 试跑与导出包（后端按已保存任务解析数据集）。
@@ -1178,7 +1178,7 @@ function SyncTaskDesigner({
    * 新引用追加日期型默认定义，不再引用的移除，编码未变的既有配置原样保留。
    * @param patch - 源取数定义字段的部分覆盖。
    */
-  const patchSourceDefinition = (patch: { sourceQueryText?: string; sourceFilter?: string }) => {
+  const patchSourceDefinition = (patch: { sourceTableName?: string; sourceQueryText?: string; sourceFilter?: string }) => {
     const nextQueryText = patch.sourceQueryText ?? draft.sourceQueryText;
     onDraftChange({
       ...draft,
@@ -1200,12 +1200,12 @@ function SyncTaskDesigner({
         : {
             ...variable,
             ...patch,
-            defaultValue: patch.defaultValue !== undefined
-              ? (patch.defaultValue.trim() || null)
-              : variable.defaultValue,
-            defaultExpression: patch.defaultExpression !== undefined
-              ? (patch.defaultExpression.trim() || null)
-              : variable.defaultExpression,
+            defaultValue: patch.defaultValue === undefined
+              ? variable.defaultValue
+              : (patch.defaultValue ? patch.defaultValue.trim() || null : null),
+            defaultExpression: patch.defaultExpression === undefined
+              ? variable.defaultExpression
+              : (patch.defaultExpression ? patch.defaultExpression.trim() || null : null),
           }),
     });
   };
@@ -1214,9 +1214,9 @@ function SyncTaskDesigner({
    * 一键应用滚动窗口预设：恰好有两个日期型取数参数时按声明顺序填充“起点/终点”
    * 表达式（SQL 引用顺序即物化顺序，起止各就各位）；参数数量不符时按钮置灰，
    * 提示改为逐个配置，绝不猜变量语义。
-   * @param preset - 窗口预设（起点与终点表达式）。
+   * @param preset - 窗口预设（中文标签与起点、终点表达式）。
    */
-  const applyWindowPreset = (preset: { startExpression: string; endExpression: string }) => {
+  const applyWindowPreset = (preset: { label: string; startExpression: string; endExpression: string }) => {
     if (dateVariables.length !== 2) return;
     const [start, end] = dateVariables;
     patchDraft({
@@ -1397,7 +1397,6 @@ function SyncTaskDesigner({
     setSourceTables(null);
     setPreview(null);
     setTryRunResult(null);
-    setCustomExpressionCodes([]);
     patchDraft({ sourceDataSourceCode: code, sourceTableName: '', sourceQueryText: '', sourceFilter: '', variables: [] });
   };
 
@@ -1865,7 +1864,7 @@ function SyncTaskDesigner({
                     const expression = (variable.defaultExpression ?? '').trim();
                     const expressionError = getDefaultExpressionError(variable.defaultExpression ?? null);
                     const previewValue = expression
-                      ? (expressionError ?? evaluateDefaultExpression(variable.defaultExpression, variable.dataType, new Date()) ?? '—')
+                      ? (expressionError ?? evaluateDefaultExpression(variable.defaultExpression ?? null, variable.dataType, new Date()) ?? '—')
                       : (variable.defaultValue ?? '').trim() || '—';
                     // 取值形态纯派生：表达式命中语义目录或偏移形态 = 滚动时间（界面只见中文标签），
                     // 其余表达式 = 高级（手写组合兜底）；无表达式按固定值/不设默认区分。
@@ -2056,10 +2055,97 @@ function SyncTaskDesigner({
       )}
 
       {designerStep === 2 && (
-      /* 第 2 步：映射表格。每行 = 源字段 → 目标字段 → 类型 → 转换器 chip；"(不同步)"置灰。 */
+      /* 第 2 步：目标设置。现有表模式选中目标表后自动读取列清单，供第 3 步映射下拉与 AI 匹配使用；
+         新建表模式保存后首次运行时自动建表，映射不受目标列约束。调度配置延后到第 4 步。 */
+      <section className="sync-step-card" aria-label="目标设置">
+        <h2><span className="sync-step-no">2</span>目标设置</h2>
+        <div className="sync-form-grid">
+          <label className="sync-field">
+            <span>目标数据源</span>
+            <select
+              value={draft.targetDataSourceCode}
+              onChange={(event) => changeTargetDataSource(event.target.value)}
+            >
+              <option value="">请选择数据源</option>
+              {dataSources.map((source) => (
+                <option key={source.code} value={source.code} disabled={!source.enabled}>
+                  {source.name}（{source.code} · {source.dbType}）
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="sync-field">
+            <span>目标表方式</span>
+            <div className="sync-mode-switch" role="group" aria-label="目标表方式">
+              <button
+                type="button"
+                className={draft.targetMode === 'existing' ? 'active' : undefined}
+                onClick={() => changeTargetMode('existing')}
+              >
+                选择现有表
+              </button>
+              <button
+                type="button"
+                className={draft.targetMode === 'create' ? 'active' : undefined}
+                onClick={() => changeTargetMode('create')}
+              >
+                新建表
+              </button>
+            </div>
+          </div>
+          {draft.targetMode === 'existing' ? (
+            <label className="sync-field">
+              <span>目标表{targetDataSource ? `（${targetDataSource.dbType}）` : ''}</span>
+              <select
+                value={draft.targetTable}
+                disabled={!draft.targetDataSourceCode || targetTablesLoading}
+                onChange={(event) => changeTargetTable(event.target.value)}
+              >
+                <option value="">
+                  {!draft.targetDataSourceCode
+                    ? '请先选择目标数据源'
+                    : targetTablesLoading
+                      ? '正在读取表清单…'
+                      : '请选择目标表'}
+                </option>
+                {(targetTables ?? []).map((table) => (
+                  <option key={table} value={table}>{table}</option>
+                ))}
+              </select>
+              <small>选中后自动读取列清单，作为步骤 3 的目标字段下拉选项。</small>
+            </label>
+          ) : (
+            <label className="sync-field">
+              <span>新表名</span>
+              <input
+                value={draft.targetTable}
+                placeholder="如 ods_registration"
+                onChange={(event) => patchDraft({ targetTable: event.target.value })}
+              />
+              <small>保存后首次运行时由引擎按映射声明自动建表。</small>
+            </label>
+          )}
+          <label className="sync-field">
+            <span>冲突策略</span>
+            <select
+              value={draft.conflictPolicy}
+              onChange={(event) => patchDraft({ conflictPolicy: event.target.value })}
+            >
+              {CONFLICT_POLICY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+      )}
+
+      {designerStep === 3 && (
+      /* 第 3 步：映射表格。每行 = 源字段 → 目标字段 → 类型 → 转换器 chip；"(不同步)"置灰。
+         进入本步时源列（第 1 步）与目标列清单（第 2 步）均已就绪，同名匹配与 AI 智能匹配可直接使用。 */
       <section className="sync-step-card" aria-label="字段映射">
         <h2>
-          <span className="sync-step-no">2</span>字段映射
+          <span className="sync-step-no">3</span>字段映射
           <span className="sync-step-actions">
             <button
               type="button"
@@ -2132,87 +2218,12 @@ function SyncTaskDesigner({
       </section>
       )}
 
-      {designerStep === 3 && (
-      /* 第 3 步：目标设置与调度。现有表模式目标字段下拉来自真实列；新建表模式保存后自动建表。 */
-      <section className="sync-step-card" aria-label="目标设置与调度">
-        <h2><span className="sync-step-no">3</span>目标设置与调度</h2>
+      {designerStep === 4 && (
+      /* 第 4 步：调度与试跑。先定调度再试跑核数，保存与导出在顶栏常驻，不在步骤内重复。 */
+      <section className="sync-step-card" aria-label="调度与试跑">
+        <h2><span className="sync-step-no">4</span>调度与试跑</h2>
+        {/* 阶段：调度配置。字段随调度类型裁剪；停用任务保存后调度不再触发。 */}
         <div className="sync-form-grid">
-          <label className="sync-field">
-            <span>目标数据源</span>
-            <select
-              value={draft.targetDataSourceCode}
-              onChange={(event) => changeTargetDataSource(event.target.value)}
-            >
-              <option value="">请选择数据源</option>
-              {dataSources.map((source) => (
-                <option key={source.code} value={source.code} disabled={!source.enabled}>
-                  {source.name}（{source.code} · {source.dbType}）
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="sync-field">
-            <span>目标表方式</span>
-            <div className="sync-mode-switch" role="group" aria-label="目标表方式">
-              <button
-                type="button"
-                className={draft.targetMode === 'existing' ? 'active' : undefined}
-                onClick={() => changeTargetMode('existing')}
-              >
-                选择现有表
-              </button>
-              <button
-                type="button"
-                className={draft.targetMode === 'create' ? 'active' : undefined}
-                onClick={() => changeTargetMode('create')}
-              >
-                新建表
-              </button>
-            </div>
-          </div>
-          {draft.targetMode === 'existing' ? (
-            <label className="sync-field">
-              <span>目标表{targetDataSource ? `（${targetDataSource.dbType}）` : ''}</span>
-              <select
-                value={draft.targetTable}
-                disabled={!draft.targetDataSourceCode || targetTablesLoading}
-                onChange={(event) => changeTargetTable(event.target.value)}
-              >
-                <option value="">
-                  {!draft.targetDataSourceCode
-                    ? '请先选择目标数据源'
-                    : targetTablesLoading
-                      ? '正在读取表清单…'
-                      : '请选择目标表'}
-                </option>
-                {(targetTables ?? []).map((table) => (
-                  <option key={table} value={table}>{table}</option>
-                ))}
-              </select>
-              <small>选中后自动读取列清单，作为步骤 2 的目标字段下拉选项。</small>
-            </label>
-          ) : (
-            <label className="sync-field">
-              <span>新表名</span>
-              <input
-                value={draft.targetTable}
-                placeholder="如 ods_registration"
-                onChange={(event) => patchDraft({ targetTable: event.target.value })}
-              />
-              <small>保存后首次运行时由引擎按映射声明自动建表。</small>
-            </label>
-          )}
-          <label className="sync-field">
-            <span>冲突策略</span>
-            <select
-              value={draft.conflictPolicy}
-              onChange={(event) => patchDraft({ conflictPolicy: event.target.value })}
-            >
-              {CONFLICT_POLICY_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
           <label className="sync-field checkbox">
             <input
               type="checkbox"
@@ -2274,13 +2285,6 @@ function SyncTaskDesigner({
             </label>
           )}
         </div>
-      </section>
-      )}
-
-      {designerStep === 4 && (
-      /* 第 4 步：试跑与完成。真实读源并转换，不写目标库；保存与导出在顶栏常驻，不在步骤内重复。 */
-      <section className="sync-step-card" aria-label="试跑与完成">
-        <h2><span className="sync-step-no">4</span>试跑（不写目标库）</h2>
         <div className="sync-preview-actions">
           <button
             type="button"
