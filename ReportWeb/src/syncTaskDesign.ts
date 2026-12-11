@@ -423,6 +423,23 @@ export function targetDbTypeToType(dbType: string): string {
 }
 
 /**
+ * 判定两个数据源类型是否同种数据库：按忽略大小写与首尾空白比对。
+ * 数据源登记的 dbType 是规范写法（如 SqlServer），而同步包/报表包携带的类型提示
+ * 可能来自旧导出方的小写文本（如 sqlserver），直接 === 会产生假的“类型不一致”警告
+ * （后端 NormalizeType 本身忽略大小写，前端提示口径必须与之对齐）。
+ * @param left - 一侧的类型文本（如数据源 dbType）。
+ * @param right - 另一侧的类型文本（如包内 targetDataSourceType/sourceDataSourceType）。
+ * @returns 归一化后同种数据库返回 true；两侧均为空白视为不同类型。
+ */
+export function isSameDataSourceType(left: string | null | undefined, right: string | null | undefined): boolean {
+  /** 把类型文本归一为去首尾空白的小写；空值按空串参与比较。 */
+  const normalize = (value: string | null | undefined) => (value ?? '').trim().toLowerCase();
+  const leftText = normalize(left);
+  const rightText = normalize(right);
+  return leftText.length > 0 && leftText === rightText;
+}
+
+/**
  * 把元数据列清单转换为映射表格的目标列集合：类型按数据库类型文本推断，
  * 可空、长度与列注释原样携带，供目标字段下拉、同名自动匹配、类型列与注释展示。
  * @param columns - metadata/columns 接口返回的列清单。

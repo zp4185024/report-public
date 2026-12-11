@@ -20,6 +20,7 @@ import { dataAssetApi, reportPackageApi } from './api';
 import { StatusToasts } from './StatusToasts';
 import { parameterInputAttributes, parameterInputValue } from './parameterInput';
 import { readMultiSelectValues, serializeMultiSelectValues } from './localDataQuery';
+import { isSameDataSourceType } from './syncTaskDesign';
 import {
   buildInitialParameterValues,
   missingRequiredParameterCodes,
@@ -319,7 +320,7 @@ export default function ReportPackageImportDialog({ onClose }: { onClose: () => 
   const effectiveReplaceDataset = replaceDatasetVisible && !replaceDatasetDisabled && replaceDataset;
   const dbTypeMismatch = requestPackage !== null
     && selectedDataSource !== null
-    && selectedDataSource.dbType !== requestPackage.sourceDataSourceType;
+    && !isSameDataSourceType(selectedDataSource.dbType, requestPackage.sourceDataSourceType);
   const missingRequired = requestPackage !== null && step === 3
     ? missingRequiredParameterCodes(requestPackage, parameterValues)
     : [];

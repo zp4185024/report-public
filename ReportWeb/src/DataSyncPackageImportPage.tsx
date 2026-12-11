@@ -11,9 +11,11 @@ import {
 } from 'lucide-react';
 import { dataAssetApi, dataSyncApi } from './api';
 import { StatusToasts } from './StatusToasts';
-import { parseSyncPackageText } from './syncTaskDesign';
+import { isSameDataSourceType, parseSyncPackageText } from './syncTaskDesign';
 import {
+  recallSourceDataSourceCode,
   recallTargetDataSourceCode,
+  rememberSourceDataSourceCode,
   rememberTargetDataSourceCode,
 } from './reportPackageWizard';
 import type {
@@ -188,6 +190,7 @@ export default function DataSyncPackageImportPage() {
   const [validation, setValidation] = useState<DataSyncValidateResult | null>(null);
   const [dataSources, setDataSources] = useState<DataSourceDocument[]>([]);
   const [targetDataSourceCode, setTargetDataSourceCode] = useState('');
+  const [sourceDataSourceCode, setSourceDataSourceCode] = useState('');
   const [mode, setMode] = useState<'Create' | 'Replace'>('Create');
   const [dryRunning, setDryRunning] = useState(false);
   const [dryRunResult, setDryRunResult] = useState<DataSyncTryRunResult | null>(null);
@@ -212,6 +215,10 @@ export default function DataSyncPackageImportPage() {
         if (remembered && sources.some((item) => item.enabled && item.code === remembered)) {
           setTargetDataSourceCode(remembered);
         }
+        const rememberedSource = recallSourceDataSourceCode();
+        if (rememberedSource && sources.some((item) => item.enabled && item.code === rememberedSource)) {
+          setSourceDataSourceCode(rememberedSource);
+        }
       } catch (exception) {
         if (active) setError(exception instanceof Error ? exception.message : '数据源列表加载失败。');
       }
@@ -227,13 +234,21 @@ export default function DataSyncPackageImportPage() {
     [dataSources],
   );
   const selectedDataSource = enabledDataSources.find((item) => item.code === targetDataSourceCode) ?? null;
+  const selectedSourceDataSource = enabledDataSources.find((item) => item.code === sourceDataSourceCode) ?? null;
   const collisions = validation?.collisions ?? null;
   const hasBlockingErrors = (validation?.errors.length ?? 0) > 0;
-  const createDisabled = collisions?.taskCodeExists === true;
+  // 数据集同编码且内容不一致时，Create 模式必被后端 SYNC_DATASET_CONTENT_MISMATCH 拒绝，与任务撞码同样只能替换。
+  const datasetReplaceRequired = collisions?.datasetCodeExists === true && collisions.datasetIdentical === false;
+  const createDisabled = collisions?.taskCodeExists === true || datasetReplaceRequired;
+  // 内容不一致的数据集又被报表引用：Replace 也会被后端 SYNC_DATASET_IN_USE 拒绝，两种模式都走不通，直接阻断。
+  const importBlocked = datasetReplaceRequired && collisions?.datasetReferencedByReports === true;
   const effectiveMode: 'Create' | 'Replace' = createDisabled ? 'Replace' : mode;
   const dataSourceTypeMismatch = requestPackage !== null
     && selectedDataSource !== null
-    && selectedDataSource.dbType !== requestPackage.targetDataSourceType;
+    && !isSameDataSourceType(selectedDataSource.dbType, requestPackage.targetDataSourceType);
+  const sourceTypeMismatch = requestPackage !== null
+    && selectedSourceDataSource !== null
+    && !isSameDataSourceType(selectedSourceDataSource.dbType, requestPackage.sourceDataset.dataSourceType);
 
   // 阶段：上传处理。本地解析与服务端校验两步推进，任何失败都停留在第 1 步。
   /**
@@ -267,6 +282,27 @@ export default function DataSyncPackageImportPage() {
       setDryRunPerformed(false);
       setImportResult(null);
       setStep(2);
+      // 阶段：源数据源默认值。记忆值类型不匹配则不带出，改为按包内编码精确匹配，再退到同型唯一项，
+      // 避免把上次跨包的类型选错带进本次导入（源类型不匹配会在试跑/导入被硬校验拒绝）。
+      const sourceType = parsed.package.sourceDataset.dataSourceType ?? '';
+      /**
+       * 按候选编码查找启用中的数据源，且其库类型必须与包内源数据集声明的类型一致才可作为默认值。
+       * @param code - 候选源数据源编码（上次记忆值或包内声明的编码）。
+       * @returns 类型匹配的数据源编码；编码为空、未找到、已停用或类型不符时返回 null。
+       */
+      const typeMatchedCode = (code: string | null | undefined) => {
+        if (!code) return null;
+        const found = dataSources.find((item) => item.enabled && item.code === code);
+        return found != null && isSameDataSourceType(found.dbType, sourceType) ? found.code : null;
+      };
+      const sameType = dataSources.filter((item) => item.enabled && isSameDataSourceType(item.dbType, sourceType));
+      const nextSource = typeMatchedCode(sourceDataSourceCode)
+        ?? typeMatchedCode(parsed.package.sourceDataset.dataSourceCode)
+        ?? (sameType.length === 1 ? sameType[0].code : '');
+      if (nextSource && nextSource !== sourceDataSourceCode) {
+        setSourceDataSourceCode(nextSource);
+        rememberSourceDataSourceCode(nextSource);
+      }
       // 阶段：信封解包提示。兼容旧导出端产物的同时明确建议重新导出，避免旧包装文件继续流转。
       setNotice(parsed.unwrappedFromEnvelope
         ? '检测到接口信封包装，已自动解包；建议升级导出端重新导出。同步包读取成功，请核对校验结果并选择目标数据源。'
@@ -310,6 +346,18 @@ export default function DataSyncPackageImportPage() {
   };
 
   /**
+   * 更新源数据源选择：写入 localStorage 记忆，并作废与之绑定的试跑与导入结果。
+   * @param code - 新选定的源数据源编码。
+   */
+  const changeSourceDataSource = (code: string) => {
+    setSourceDataSourceCode(code);
+    rememberSourceDataSourceCode(code);
+    setDryRunResult(null);
+    setDryRunPerformed(false);
+    setImportResult(null);
+  };
+
+  /**
    * 更新导入模式并作废已产生的导入结果，确保第 4 步摘要始终对应最新选择。
    * @param nextMode - 新的导入模式。
    */
@@ -319,19 +367,20 @@ export default function DataSyncPackageImportPage() {
     setImportResult(null);
   };
 
-  // 阶段：试跑执行。用选定的目标数据源真实查询并按映射转换，最多 50 行且不写目标库。
+  // 阶段：试跑执行。用选定的源数据源真实查询并按映射转换，最多 50 行且不写目标库。
   /**
-   * 用选定的目标数据源真实执行包内源数据集并按映射转换（最多 50 行，不写目标库），
+   * 用选定的源数据源真实执行包内源数据集并按映射转换（最多 50 行，不写目标库），
    * 成功后记录结果；失败时停留在第 3 步展示后端错误。
    */
   const runDryRun = async () => {
-    if (!requestPackage || !targetDataSourceCode || dryRunning) return;
+    if (!requestPackage || !sourceDataSourceCode || dryRunning) return;
     setDryRunning(true);
     setError(null);
     try {
       const result = await dataSyncApi.dryRunPackage({
         package: requestPackage,
         targetDataSourceCode,
+        sourceDataSourceCode,
       });
       // 阶段：记录试跑结论并作废旧导入结果，第 4 步摘要必须基于最新一次验证。
       setDryRunResult(result);
@@ -350,12 +399,12 @@ export default function DataSyncPackageImportPage() {
    * 失败时保留在第 4 步并展示后端错误供重试。
    */
   const confirmImport = async () => {
-    if (!requestPackage || !targetDataSourceCode || importing || importResult) return;
+    if (!requestPackage || !targetDataSourceCode || !sourceDataSourceCode || importBlocked || importing || importResult) return;
     // 阶段：导入前确认。写入会修改目标库配置并生成审计文件，需操作员明确同意。
     const confirmLines = dryRunPerformed
       ? '已完成试跑。'
       : '注意：尚未试跑，未验证的 SQL 与映射可能失败。';
-    if (!window.confirm(`确认导入同步任务「${requestPackage.taskCode}」？\n${confirmLines}\n数据集与同步任务将写入当前环境（服务端会记录审计文件）。`)) {
+    if (!window.confirm(`确认导入同步任务「${requestPackage.taskCode}」？\n${confirmLines}\n源数据集绑定到源数据源、任务写入目标数据源（服务端会记录审计文件）。`)) {
       return;
     }
     setImporting(true);
@@ -366,6 +415,7 @@ export default function DataSyncPackageImportPage() {
         targetDataSourceCode,
         mode: effectiveMode,
         dryRunPerformed,
+        sourceDataSourceCode,
       });
       // 阶段：成功后写入结果即锁定提交，importResult 非空时按钮永久禁用防止重复导入。
       setImportResult(result);
@@ -477,10 +527,36 @@ export default function DataSyncPackageImportPage() {
             </div>
           )}
 
-          {/* 阶段：目标数据源与冲突决策。选择结果决定试跑与导入写入的位置和方式。 */}
+          {/* 阶段：源/目标数据源与冲突决策。跨库型导入（如 Oracle 源 → SqlServer 目标）两者分开选择：
+             源数据源承载源数据集的落库绑定与试跑取数，目标数据源决定任务写入位置。 */}
           <div className="package-decision-grid">
             <label className="package-decision-field">
-              <span>目标数据源（数据集落库与映射试跑都使用它）</span>
+              <span>源数据源（源数据集落库绑定，试跑取数使用它）</span>
+              <select
+                value={sourceDataSourceCode}
+                onChange={(event) => changeSourceDataSource(event.target.value)}
+              >
+                <option value="">请选择源数据源</option>
+                {enabledDataSources.map((item) => (
+                  <option key={item.code} value={item.code} disabled={!item.passwordConfigured}>
+                    {item.name}（{item.code} · {item.dbType} · {item.server}:{item.port}/{item.database}）
+                    {!item.passwordConfigured ? '（未配置密码）' : ''}
+                  </option>
+                ))}
+              </select>
+              <small>包内源数据集声明类型 {requestPackage.sourceDataset.dataSourceType}；选择会保存在本机浏览器自动带出。</small>
+            </label>
+
+            {sourceTypeMismatch && selectedSourceDataSource && (
+              <p className="package-callout warning" role="alert">
+                <TriangleAlert size={15} />
+                源数据源类型是 {selectedSourceDataSource.dbType}，与包内源数据集类型 {requestPackage.sourceDataset.dataSourceType} 不一致，
+                源查询将无法执行；跨库型导入请选择源数据集真实所在的库。
+              </p>
+            )}
+
+            <label className="package-decision-field">
+              <span>目标数据源（同步任务写入的库）</span>
               <select
                 value={targetDataSourceCode}
                 onChange={(event) => changeTargetDataSource(event.target.value)}
@@ -493,14 +569,14 @@ export default function DataSyncPackageImportPage() {
                   </option>
                 ))}
               </select>
-              <small>选择会保存在本机浏览器，下次进入自动带出。</small>
+              <small>包内目标声明类型 {requestPackage.targetDataSourceType}；选择会保存在本机浏览器，下次进入自动带出。</small>
             </label>
 
             {dataSourceTypeMismatch && selectedDataSource && (
               <p className="package-callout warning" role="alert">
                 <TriangleAlert size={15} />
                 目标数据源类型是 {selectedDataSource.dbType}，与导出方数据源类型 {requestPackage.targetDataSourceType} 不一致，
-                源查询与映射转换的方言可能不兼容，强烈建议先试跑验证。
+                映射转换与写入方言可能不兼容，强烈建议先试跑验证。
               </p>
             )}
 
@@ -516,7 +592,8 @@ export default function DataSyncPackageImportPage() {
                 />
                 <span>
                   新建同步任务
-                  {createDisabled && <small>目标库已存在同编码任务，只能选择替换。</small>}
+                  {collisions?.taskCodeExists === true && <small>目标库已存在同编码任务，只能选择替换。</small>}
+                  {datasetReplaceRequired && <small>目标库已存在同编码数据集但内容不一致，只能选择替换。</small>}
                 </span>
               </label>
               <label className="package-radio">
@@ -537,11 +614,16 @@ export default function DataSyncPackageImportPage() {
                 目标库已存在同编码数据集且内容一致，导入时将直接复用，不会重复创建。
               </p>
             )}
-            {collisions?.datasetCodeExists && collisions.datasetIdentical === false && (
+            {datasetReplaceRequired && importBlocked && (
+              <p className="package-callout danger" role="alert">
+                <TriangleAlert size={15} />
+                目标库已存在同编码数据集但内容不一致，且被其他报表引用：后端会拒绝本次导入，请先调整那些报表的数据集绑定，或修改包内数据集编码。
+              </p>
+            )}
+            {datasetReplaceRequired && !importBlocked && (
               <p className="package-callout warning">
                 <TriangleAlert size={15} />
-                目标库已存在同编码数据集但内容不一致，导入时将更新该数据集
-                {collisions.datasetReferencedByReports === true && '；该数据集同时被其他报表引用，更新会同步影响那些报表'}。
+                目标库已存在同编码数据集但内容不一致，导入时将用包内定义更新该数据集。
               </p>
             )}
             {collisions?.datasetCodeExists !== true && (
@@ -559,7 +641,7 @@ export default function DataSyncPackageImportPage() {
             <button
               type="button"
               className="button button-primary"
-              disabled={!validation.ok || hasBlockingErrors || !targetDataSourceCode}
+              disabled={!validation.ok || hasBlockingErrors || importBlocked || !targetDataSourceCode || !sourceDataSourceCode}
               onClick={() => setStep(3)}
             >
               下一步：试跑数据<ArrowRight size={16} />
@@ -591,11 +673,11 @@ export default function DataSyncPackageImportPage() {
             <button
               type="button"
               className="button button-primary"
-              disabled={dryRunning || !targetDataSourceCode}
+              disabled={dryRunning || !sourceDataSourceCode}
               onClick={() => void runDryRun()}
             >
               {dryRunning ? <LoaderCircle className="spin" size={16} /> : <Zap size={16} />}
-              {dryRunning ? '正在试跑…' : `执行试跑${selectedDataSource ? `（${selectedDataSource.name}）` : ''}`}
+              {dryRunning ? '正在试跑…' : `执行试跑${selectedSourceDataSource ? `（${selectedSourceDataSource.name}）` : ''}`}
             </button>
           </div>
 
@@ -624,7 +706,10 @@ export default function DataSyncPackageImportPage() {
                   : `更新数据集 ${requestPackage.sourceDataset.code}`
                 : `新建数据集 ${requestPackage.sourceDataset.code}`
             }</strong></div>
-            <div><span>目标数据源</span><strong>{selectedDataSource
+            <div><span>源数据源（数据集绑定）</span><strong>{selectedSourceDataSource
+              ? `${selectedSourceDataSource.name}（${selectedSourceDataSource.dbType} · ${selectedSourceDataSource.server}:${selectedSourceDataSource.port}/${selectedSourceDataSource.database}）`
+              : sourceDataSourceCode || '未选择'}</strong></div>
+            <div><span>目标数据源（任务写入）</span><strong>{selectedDataSource
               ? `${selectedDataSource.name}（${selectedDataSource.dbType} · ${selectedDataSource.server}:${selectedDataSource.port}/${selectedDataSource.database}）`
               : targetDataSourceCode || '未选择'}</strong></div>
             <div><span>目标表 / 冲突策略</span><strong>{requestPackage.targetTable} · {requestPackage.conflictPolicy}</strong></div>
@@ -653,7 +738,7 @@ export default function DataSyncPackageImportPage() {
               <button
                 type="button"
                 className="button button-primary"
-                disabled={importing || !targetDataSourceCode || hasBlockingErrors}
+                disabled={importing || importBlocked || !targetDataSourceCode || !sourceDataSourceCode || hasBlockingErrors}
                 onClick={() => void confirmImport()}
               >
                 {importing ? <LoaderCircle className="spin" size={16} /> : <PackageOpen size={16} />}

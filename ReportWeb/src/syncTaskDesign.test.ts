@@ -12,6 +12,7 @@ import {
   defaultTargetColumn,
   formatColumnWithDescription,
   conflictPolicyLabel,
+  isSameDataSourceType,
   parseSyncPackageText,
   previewCronExpression,
   scheduleCronForSave,
@@ -728,5 +729,24 @@ describe('syncTaskDesign cron schedule', () => {
       'Cron',
     ]);
     expect(scheduleTypeLabel('Cron')).toBe('Cron 表达式');
+  });
+});
+
+describe('isSameDataSourceType', () => {
+  /** 验证忽略大小写与空白：规范 dbType 与包内小写类型文本视为同种数据库（对齐后端 NormalizeType 口径）。 */
+  it('matches the same database type ignoring case and surrounding blanks', () => {
+    expect(isSameDataSourceType('SqlServer', 'sqlserver')).toBe(true);
+    expect(isSameDataSourceType('Oracle', 'ORACLE ')).toBe(true);
+    expect(isSameDataSourceType('PostgreSQL', 'postgresql')).toBe(true);
+    expect(isSameDataSourceType(' SqlServer ', 'sqlserver')).toBe(true);
+  });
+
+  /** 验证不同数据库与空白值：异种类型与空值/空白均判定为不同，避免空包字段误报一致。 */
+  it('rejects different, blank and null types', () => {
+    expect(isSameDataSourceType('SqlServer', 'Oracle')).toBe(false);
+    expect(isSameDataSourceType('SqlServer', '')).toBe(false);
+    expect(isSameDataSourceType('', '')).toBe(false);
+    expect(isSameDataSourceType(null, 'sqlserver')).toBe(false);
+    expect(isSameDataSourceType(undefined, undefined)).toBe(false);
   });
 });

@@ -163,11 +163,16 @@ public sealed record PocDataSyncTryRunRequest(
     int? RowLimit,
     IReadOnlyDictionary<string, string?>? Parameters = null);
 
-/// <summary>同步包试跑请求：包 + 用户选择的目标数据源 + 数据集变量样例取值。</summary>
+/// <summary>
+/// 同步包试跑请求：包 + 用户选择的数据源 + 数据集变量样例取值。
+/// SourceDataSourceCode 是源数据集实际落库绑定与试跑取数的库（跨库型导入源/目标不同型，必传）；
+/// 缺省时回退 TargetDataSourceCode（旧客户端兼容：源/目标同库型的迁移场景）。
+/// </summary>
 public sealed record PocDataSyncDryRunRequest(
     PocDataSyncPackage? Package,
     string? TargetDataSourceCode,
-    IReadOnlyDictionary<string, string?>? Parameters = null);
+    IReadOnlyDictionary<string, string?>? Parameters = null,
+    string? SourceDataSourceCode = null);
 
 /// <summary>试跑样例行：转换前后的字段值对照，键分别为源字段名与目标列名。</summary>
 public sealed record PocDataSyncSampleRow(
@@ -190,12 +195,15 @@ public sealed record PocDataSyncTryRunResult(
 /// <summary>
 /// 导入提交请求。Mode 为 Create（新建）或 Replace（先删旧任务再建）；
 /// DryRunPerformed 由前端记录是否已完成试跑，仅进入审计文件。
+/// SourceDataSourceCode 是源数据集的落库绑定库（跨库型导入源/目标不同型）；缺省回退
+/// TargetDataSourceCode（旧客户端兼容），此时源/目标同绑定一个数据源。
 /// </summary>
 public sealed record PocDataSyncImportRequest(
     PocDataSyncPackage? Package,
     string? TargetDataSourceCode,
     string? Mode,
-    bool DryRunPerformed);
+    bool DryRunPerformed,
+    string? SourceDataSourceCode = null);
 
 /// <summary>导入完成后的动作摘要，告诉管理员数据集和同步任务各自执行了什么动作。</summary>
 public sealed record PocDataSyncImportResult(

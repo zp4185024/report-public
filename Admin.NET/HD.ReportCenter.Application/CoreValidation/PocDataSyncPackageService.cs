@@ -185,17 +185,22 @@ public sealed class PocDataSyncPackageService : ITransient
         var package = request.Package!;
         var fields = PocDataSyncService.ValidateMappings(package.Mappings);
 
-        var target = await ResolveTargetDataSourceAsync(
-            request.TargetDataSourceCode ?? package.TargetDataSourceCode);
-        if (!IsDataSourceTypeCompatible(target, package.SourceDataset.DataSourceType))
+        // 试跑按源数据集的真实绑定取数：跨库型导入（如 Oracle 源 → SqlServer 目标）源/目标不同型，
+        // 源数据源缺省回退目标数据源（旧客户端源/目标同库迁移场景兼容）。
+        var source = await ResolveTargetDataSourceAsync(
+            string.IsNullOrWhiteSpace(request.SourceDataSourceCode)
+                ? request.TargetDataSourceCode ?? package.TargetDataSourceCode
+                : request.SourceDataSourceCode,
+            "源数据源");
+        if (!IsDataSourceTypeCompatible(source, package.SourceDataset.DataSourceType))
         {
             throw new PocDataSyncException(
                 "SYNC_DATA_SOURCE_TYPE_MISMATCH",
-                $"目标数据源类型为 {PocDatabaseProvider.NormalizeType(target.DbType)}，" +
+                $"源数据源类型为 {PocDatabaseProvider.NormalizeType(source.DbType)}，" +
                 $"与同步包导出时的 {package.SourceDataset.DataSourceType} 不一致，不能直接试跑。");
         }
 
-        var plan = BuildPackagePlan(package, target, request.Parameters);
+        var plan = BuildPackagePlan(package, source, request.Parameters);
         var core = await _executor.PreviewAsync(plan, fields, DryRunRowLimit, cancellationToken);
         return new PocDataSyncTryRunResult(
             core.FailedRows == 0 && core.Errors.Count == 0,
@@ -256,18 +261,30 @@ public sealed class PocDataSyncPackageService : ITransient
         var taskCode = package.TaskCode.Trim();
         var datasetCode = package.SourceDataset.Code.Trim();
 
-        // 第二阶段：解析目标数据源并按需记录类型差异警告（类型不一致仅在试跑时硬拒绝）。
+        // 第二阶段：解析目标与源两个数据源。源数据源承载源数据集的落库绑定（跨库型导入源/目标不同型，
+        // 缺省回退目标数据源兼容旧客户端）。源类型与包内源数据集不一致是硬错误（取数必失败）；
+        // 目标类型与包内提示不一致仅警告（写入端列类型由映射声明兜底）。
         var target = await ResolveTargetDataSourceAsync(request.TargetDataSourceCode);
+        var source = await ResolveTargetDataSourceAsync(
+            string.IsNullOrWhiteSpace(request.SourceDataSourceCode) ? request.TargetDataSourceCode : request.SourceDataSourceCode,
+            "源数据源");
         var warnings = new List<string>();
-        if (!IsDataSourceTypeCompatible(target, package.SourceDataset.DataSourceType))
+        if (!IsDataSourceTypeCompatible(source, package.SourceDataset.DataSourceType))
+        {
+            throw new PocDataSyncException(
+                "SYNC_SOURCE_DATA_SOURCE_TYPE_MISMATCH",
+                $"源数据源类型为 {PocDatabaseProvider.NormalizeType(source.DbType)}，与同步包源数据集的 " +
+                $"{PocDatabaseProvider.NormalizeType(package.SourceDataset.DataSourceType)} 不一致，不能导入。");
+        }
+        if (!IsDataSourceTypeCompatible(target, package.TargetDataSourceType))
         {
             warnings.Add(
                 $"目标数据源类型 {PocDatabaseProvider.NormalizeType(target.DbType)} 与包导出时的 " +
-                $"{package.SourceDataset.DataSourceType} 不一致，请先完成试跑确认查询兼容。");
+                $"{package.TargetDataSourceType} 不一致，请确认写入端兼容。");
         }
 
         // 第三阶段：数据集决策——新建 / 内容一致复用 / 未被报表引用时按 Replace 模式替换。
-        var datasetAction = await ResolveDatasetActionAsync(package, target, mode, warnings, actions);
+        var datasetAction = await ResolveDatasetActionAsync(package, source, mode, warnings, actions);
 
         // 第四阶段：任务决策——Create 撞码拒绝；Replace 先删旧任务（保留运行日志）再重建。
         var taskAction = await ResolveTaskActionAsync(package, target, mode, actions);
@@ -285,16 +302,17 @@ public sealed class PocDataSyncPackageService : ITransient
         return new PocDataSyncImportResult(taskCode, datasetAction, taskAction, warnings);
     }
 
-    /// <summary>按冲突策略决定数据集落库动作：不存在新建、一致复用、不一致时按引用与模式决策。</summary>
+    /// <summary>按冲突策略决定数据集落库动作：不存在新建、一致复用、不一致时按引用与模式决策。
+    /// 数据集绑定使用源数据源（源取数的真实所在库）；跨库型导入时它与任务目标数据源不同。</summary>
     /// <param name="package">已通过校验的同步包。</param>
-    /// <param name="target">用户选定的目标数据源实体。</param>
+    /// <param name="source">用户选定的源数据源实体。</param>
     /// <param name="mode">导入模式。</param>
     /// <param name="warnings">警告收集器。</param>
     /// <param name="actions">动作序列收集器。</param>
     /// <returns>数据集动作名：Created / Reused / Replaced。</returns>
     private async Task<string> ResolveDatasetActionAsync(
         PocDataSyncPackage package,
-        PocDataSource target,
+        PocDataSource source,
         PocDataSyncImportMode mode,
         List<string> warnings,
         List<string> actions)
@@ -304,7 +322,7 @@ public sealed class PocDataSyncPackageService : ITransient
         var existing = await _dataAssets.GetDatasetAsync(datasetCode);
         if (existing is null)
         {
-            await _dataAssetService.SaveDatasetAsync(datasetCode, ToDatasetDocument(dataset, target.Code.Trim(), 0));
+            await _dataAssetService.SaveDatasetAsync(datasetCode, ToDatasetDocument(dataset, source.Code.Trim(), 0));
             actions.Add($"DatasetCreated:{datasetCode}");
             return "Created";
         }
@@ -335,7 +353,7 @@ public sealed class PocDataSyncPackageService : ITransient
         warnings.Add($"数据集 '{datasetCode}' 内容与库内版本不一致，已按 Replace 模式替换。");
         await _dataAssetService.SaveDatasetAsync(
             datasetCode,
-            ToDatasetDocument(dataset, target.Code.Trim(), existing.Revision));
+            ToDatasetDocument(dataset, source.Code.Trim(), existing.Revision));
         actions.Add($"DatasetReplaced:{datasetCode}");
         return "Replaced";
     }
@@ -552,21 +570,22 @@ public sealed class PocDataSyncPackageService : ITransient
         }
     }
 
-    /// <summary>解析并校验目标数据源：必须存在且已启用，返回完整实体供连接使用。</summary>
-    /// <param name="targetDataSourceCode">目标数据源编码。</param>
-    /// <returns>目标数据源实体。</returns>
-    private async Task<PocDataSource> ResolveTargetDataSourceAsync(string? targetDataSourceCode)
+    /// <summary>解析并校验数据源：必须存在且已启用，返回完整实体供连接使用。源与目标数据源共用本规则。</summary>
+    /// <param name="dataSourceCode">数据源编码。</param>
+    /// <param name="kindLabel">错误文案里的数据源角色名（源数据源/目标数据源）。</param>
+    /// <returns>数据源实体。</returns>
+    private async Task<PocDataSource> ResolveTargetDataSourceAsync(string? dataSourceCode, string kindLabel = "目标数据源")
     {
-        if (string.IsNullOrWhiteSpace(targetDataSourceCode))
+        if (string.IsNullOrWhiteSpace(dataSourceCode))
         {
             throw new PocDataSyncException(
                 "DATA_SOURCE_NOT_FOUND",
-                "请选择目标数据源。");
+                $"请选择{kindLabel}。");
         }
-        var target = await _dataAssets.GetDataSourceAsync(targetDataSourceCode.Trim())
+        var target = await _dataAssets.GetDataSourceAsync(dataSourceCode.Trim())
             ?? throw new PocDataSyncException(
                 "DATA_SOURCE_NOT_FOUND",
-                $"不存在数据源 '{targetDataSourceCode.Trim()}'。");
+                $"不存在数据源 '{dataSourceCode.Trim()}'。");
         if (!target.IsEnabled)
         {
             throw new PocDataSyncException(
@@ -836,6 +855,7 @@ public sealed class PocDataSyncPackageService : ITransient
                 taskCode,
                 mode,
                 targetDataSourceCode = request.TargetDataSourceCode,
+                sourceDataSourceCode = request.SourceDataSourceCode,
                 actions,
                 packageSha256 = PocDataSyncPackageFormat.ComputeSha256(request.Package),
                 dryRunPerformed = request.DryRunPerformed,

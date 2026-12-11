@@ -18,6 +18,37 @@ export type ReportPackageParseResult =
 export const REPORT_PACKAGE_TARGET_DATASOURCE_KEY = 'hd-report-center.report-package-import.targetDataSourceCode';
 
 /**
+ * 源数据源记忆键：跨库型同步包导入（如 Oracle 源 → SqlServer 目标）需要分别选择
+ * 源/目标两个数据源；源数据源承载源数据集的落库绑定，同样按上次选择自动带出。
+ */
+export const SYNC_PACKAGE_SOURCE_DATASOURCE_KEY = 'hd-report-center.sync-package-import.sourceDataSourceCode';
+
+/**
+ * 读取上次导入时记住的源数据源编码；LocalStorage 不可用或值缺失时返回 null。
+ * @returns 上次选择的源数据源编码，或 null 表示没有记忆值。
+ */
+export function recallSourceDataSourceCode(): string | null {
+  try {
+    return window.localStorage.getItem(SYNC_PACKAGE_SOURCE_DATASOURCE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 记住本次选择的源数据源编码，供下次进入向导自动带出。
+ * @param code - 本次选定的源数据源编码；空值表示清除记忆。
+ */
+export function rememberSourceDataSourceCode(code: string): void {
+  try {
+    if (code.trim()) window.localStorage.setItem(SYNC_PACKAGE_SOURCE_DATASOURCE_KEY, code.trim());
+    else window.localStorage.removeItem(SYNC_PACKAGE_SOURCE_DATASOURCE_KEY);
+  } catch {
+    // 隐私模式等场景写入失败时静默降级为不记忆。
+  }
+}
+
+/**
  * 判断顶层 JSON 是否为后端 Furion 统一接口信封，并解出内层包对象。
  * 旧导出端把接口响应直接存盘时，文件会变成 { code, type, message, result } 包装；
  * 这里只在顶层没有 packageKind、code 是数字且 result 是普通对象时才视为信封，

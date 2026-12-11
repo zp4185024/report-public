@@ -720,11 +720,13 @@ export interface DataSyncTryRunRequest {
   parameters?: Record<string, string | null> | null;
 }
 
-/** 同步包试跑请求：包 + 用户选择的目标数据源。镜像 PocDataSyncDryRunRequest。 */
+/** 同步包试跑请求：包 + 用户选择的目标数据源 + 可选源数据源（跨库型导入源/目标不同型）。镜像 PocDataSyncDryRunRequest。 */
 export interface DataSyncDryRunRequest {
   package: DataSyncPackage | null;
   targetDataSourceCode: string | null;
   parameters?: Record<string, string | null>;
+  /** 源数据集实际落库绑定与试跑取数的库；缺省回退 targetDataSourceCode（源/目标同库迁移兼容）。 */
+  sourceDataSourceCode?: string | null;
 }
 
 /** 试跑样例行：转换前后的字段值对照，键分别为源字段名与目标列名。镜像 PocDataSyncSampleRow。 */
@@ -750,6 +752,8 @@ export interface DataSyncImportRequest {
   targetDataSourceCode: string | null;
   mode: string;
   dryRunPerformed: boolean;
+  /** 源数据集的落库绑定库（跨库型导入源/目标不同型）；缺省回退 targetDataSourceCode。 */
+  sourceDataSourceCode?: string | null;
 }
 
 /** 导入完成后的动作摘要，告诉管理员数据集和同步任务各自执行了什么动作。镜像 PocDataSyncImportResult。 */
